@@ -261,6 +261,7 @@ describe('bentoLayout — Plan B Circular Clickpad Ring, Corner Rescue & Dense P
     ]).toEqual(ringTiles.map((t) => t.id))
 
     expect(PAGE_TEMPLATES.map((t) => t.title)).toEqual([
+      '手势触控台',
       '触控圆盘遥控',
       '快捷按键网格',
       '触控板混排',
@@ -272,5 +273,28 @@ describe('bentoLayout — Plan B Circular Clickpad Ring, Corner Rescue & Dense P
     expect(mixed.zones?.[0].kind).toBe('pointer-pad')
     expect(mixed.zones?.[1].kind).toBe('bento-grid')
     expect(normalizeGesturePadSlotIds(['a', 'b'])).toEqual(['a', 'b', '', '', '', ''])
+
+    const voiceZone = createNewZone(basePage, 'voice-dock')
+    expect(voiceZone.zone).toMatchObject({
+      kind: 'voice-dock',
+      padHeight: 'standard',
+      tileIds: [],
+    })
+    expect(voiceZone.addedTiles).toHaveLength(0)
+
+    const gestureTrackpad = createPageFromTemplate('gesture-trackpad', 1)
+    expect(gestureTrackpad.layout).toBe('remote')
+    expect(gestureTrackpad.zones?.map((z) => z.kind)).toEqual([
+      'gesture-pad',
+      'pointer-pad',
+      'voice-dock',
+      'bento-grid',
+    ])
+    expect(gestureTrackpad.zones?.[1]).toMatchObject({
+      pointerMode: 'trackpad',
+      padHeight: 'tall',
+      showButtons: true,
+    })
+    expect(gestureTrackpad.tiles.slice(-2).map((t) => t.label)).toEqual(['删除', '回车'])
   })
 })

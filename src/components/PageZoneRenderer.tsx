@@ -9,10 +9,12 @@ import {
   Info,
   Lock,
   LockOpen,
+  Mic,
   MousePointer2,
   Plus,
 } from 'lucide-react'
 import { clsx } from 'clsx'
+import { VoiceTextDock } from './VoiceTextDock'
 import {
   CLICKPAD_RING_SLOT_SPECS,
   GESTURE_PAD_SLOT_SPECS,
@@ -2395,6 +2397,46 @@ export function PageZoneRenderer({ page, compact = false }: PageZoneRendererProp
                 doubleClickWindowMs={deck.doubleClickWindowMs}
               />
             )}
+
+            {zone.kind === 'voice-dock' &&
+              (editMode ? (
+                (() => {
+                  const padHeight = zone.padHeight ?? 'standard'
+                  const editHeightCls =
+                    padHeight === 'compact'
+                      ? 'h-[48px] rounded-[16px]'
+                      : padHeight === 'tall'
+                        ? 'h-[76px] rounded-[22px]'
+                        : 'h-[60px] rounded-[18px]'
+                  const heightLabel =
+                    padHeight === 'compact' ? '紧凑' : padHeight === 'tall' ? '加高' : '标准'
+                  return (
+                    <button
+                      type="button"
+                      data-testid="edit-voice-dock-zone"
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        triggerHaptic('tap')
+                        setSelectedEditItem({ kind: 'zone', pageId: page.id, zoneId: zone.id })
+                      }}
+                      className={clsx(
+                        'chassis-well w-full border px-4 flex items-center justify-center gap-2 text-center transition-all',
+                        editHeightCls,
+                        isZoneSelected &&
+                          (isLight ? 'ring-2 ring-[#1c1c1e]' : 'ring-2 ring-[#f2f2f7]'),
+                      )}
+                    >
+                      <Mic className="w-4 h-4 ak-text-2 shrink-0" />
+                      <span className="ak-text-1 text-xs font-medium">语音输入栏</span>
+                      <span className="ak-pill ak-text-2 px-2 py-0.5 rounded-full text-[10px] border">
+                        {heightLabel}
+                      </span>
+                    </button>
+                  )
+                })()
+              ) : (
+                <VoiceTextDock embedded height={zone.padHeight ?? 'standard'} />
+              ))}
           </section>
         )
       })}

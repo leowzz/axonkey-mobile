@@ -753,4 +753,59 @@ describe('Axonkey Mobile Production UX — Zero Demo Remnants, Same-LAN Guidance
       delete window.AxonkeyNative
     }
   })
+
+  it('places primary workspace nav at top and supports movable resizable voice-dock zone without duplicate bottom dock', () => {
+    useMobileStore.setState({
+      phase: 'disconnected',
+      workspaceMode: 'remote',
+      layoutEditing: false,
+      selectedEditItem: null,
+      deck: structuredClone(DEFAULT_MOBILE_DECK),
+    })
+
+    render(<App />)
+
+    // Portrait primary workspace nav renders ABOVE main stage
+    const topNav = screen.getByTestId('top-workspace-nav')
+    const mainStage = screen.getByTestId('main-stage')
+    expect(
+      topNav.compareDocumentPosition(mainStage) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy()
+
+    // Legacy page without voice-dock zone keeps the bottom fallback dock
+    expect(screen.getByTestId('bottom-voice-dock')).toBeTruthy()
+    expect(screen.queryByTestId('embedded-voice-dock')).toBeNull()
+
+    // Enter edit mode, add `语音输入栏`, adjust height to `加高`, move up, then finish
+    fireEvent.click(screen.getByLabelText('自定义布局'))
+    fireEvent.click(screen.getByText('组件'))
+    fireEvent.click(screen.getByText('语音输入栏'))
+
+    const inspector = screen.getByTestId('edit-inspector-dock')
+    expect(within(inspector).getByText('语音输入栏')).toBeTruthy()
+    fireEvent.click(within(inspector).getByText('加高'))
+    fireEvent.click(within(inspector).getByLabelText('上移组件'))
+
+    const voiceZone = useMobileStore
+      .getState()
+      .deck.pages[0].zones?.find((z) => z.kind === 'voice-dock')
+    expect(voiceZone?.padHeight).toBe('tall')
+
+    // Adding a second voice-dock on the same page deduplicates cleanly
+    fireEvent.click(screen.getByText('组件'))
+    fireEvent.click(
+      within(screen.getByRole('dialog', { name: '添加组件' })).getByText('语音输入栏'),
+    )
+    const voiceZones = useMobileStore
+      .getState()
+      .deck.pages[0].zones?.filter((z) => z.kind === 'voice-dock')
+    expect(voiceZones).toHaveLength(1)
+
+    fireEvent.click(screen.getByText('完成'))
+
+    // Live mode renders inline voice-dock and suppresses duplicate bottom dock
+    expect(screen.getByTestId('embedded-voice-dock')).toBeTruthy()
+    expect(screen.queryByTestId('bottom-voice-dock')).toBeNull()
+    expect(screen.getAllByTestId('voice-trigger-btn')).toHaveLength(1)
+  })
 })

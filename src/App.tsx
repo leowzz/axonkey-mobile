@@ -7,6 +7,7 @@ import {
   CircleDot,
   Compass,
   LayoutGrid,
+  Mic,
   MousePointer2,
   Pencil,
   Plus,
@@ -54,6 +55,7 @@ const ZONE_ADD_OPTIONS: readonly {
   { kind: 'pointer-pad', title: '触控板', icon: MousePointer2 },
   { kind: 'gesture-pad', title: '手势垫', icon: Compass },
   { kind: 'bento-grid', title: '按键网格', icon: LayoutGrid },
+  { kind: 'voice-dock', title: '语音输入栏', icon: Mic },
 ] as const
 
 function getZoneDisplayName(kind: DeckZoneKind): string {
@@ -66,6 +68,8 @@ function getZoneDisplayName(kind: DeckZoneKind): string {
       return '手势垫'
     case 'bento-grid':
       return '按键网格'
+    case 'voice-dock':
+      return '语音输入栏'
   }
 }
 
@@ -159,6 +163,17 @@ export function App() {
     (workspaceMode === 'remote' ? remotePage : activeDeckPage) ??
     deck.pages[0] ??
     DEFAULT_MOBILE_DECK.pages[0]
+
+  const currentLivePage =
+    workspaceMode === 'remote'
+      ? remotePage
+      : workspaceMode === 'deck'
+        ? activeDeckPage
+        : null
+  const hasEmbeddedVoiceDock = Boolean(
+    currentLivePage &&
+      normalizePageZones(currentLivePage).some((z) => z.kind === 'voice-dock'),
+  )
 
   const isOnlineReal = phase === 'active'
   const isConnecting = phase === 'authenticating' || phase === 'synchronizing' || discoveringLan
@@ -658,7 +673,7 @@ export function App() {
           </div>
         )}
 
-        {zone.kind === 'gesture-pad' && (
+        {(zone.kind === 'gesture-pad' || zone.kind === 'voice-dock') && (
           <div className="grid grid-cols-3 gap-1.5">
             {(
               [
@@ -783,7 +798,12 @@ export function App() {
 
                 <div
                   data-testid="stage-scrollport"
-                  className="flex-1 min-h-0 -mx-2 px-2 pt-1 pb-2 overflow-y-auto no-scrollbar"
+                  className={clsx(
+                    'flex-1 min-h-0 -mx-2 px-2 pt-1 overflow-y-auto no-scrollbar',
+                    hasEmbeddedVoiceDock && !isSplitLandscape
+                      ? 'pb-[calc(max(var(--ak-inset-bottom,0px),env(safe-area-inset-bottom,0px))+16px)]'
+                      : 'pb-2',
+                  )}
                 >
                   <PageZoneRenderer page={remotePage} compact={compactRing} />
                 </div>
@@ -819,7 +839,12 @@ export function App() {
 
                 <div
                   data-testid="stage-scrollport"
-                  className="flex-1 min-h-0 -mx-2 px-2 pt-1 pb-2 overflow-y-auto no-scrollbar"
+                  className={clsx(
+                    'flex-1 min-h-0 -mx-2 px-2 pt-1 overflow-y-auto no-scrollbar',
+                    hasEmbeddedVoiceDock && !isSplitLandscape
+                      ? 'pb-[calc(max(var(--ak-inset-bottom,0px),env(safe-area-inset-bottom,0px))+16px)]'
+                      : 'pb-2',
+                  )}
                 >
                   {activeDeckPage && (
                     <PageZoneRenderer page={activeDeckPage} compact={compactRing} />
@@ -849,8 +874,10 @@ export function App() {
       : layoutEditing
         ? 'bottom-[calc(max(var(--ak-inset-bottom,0px),env(safe-area-inset-bottom,0px))+98px)] left-1/2 -translate-x-1/2'
         : workspaceMode === 'pointer'
-          ? 'bottom-[calc(max(var(--ak-inset-bottom,0px),env(safe-area-inset-bottom,0px))+178px)] left-1/2 -translate-x-1/2'
-          : 'bottom-[calc(max(var(--ak-inset-bottom,0px),env(safe-area-inset-bottom,0px))+118px)] left-1/2 -translate-x-1/2'
+          ? 'bottom-[calc(max(var(--ak-inset-bottom,0px),env(safe-area-inset-bottom,0px))+136px)] left-1/2 -translate-x-1/2'
+          : hasEmbeddedVoiceDock
+            ? 'bottom-[calc(max(var(--ak-inset-bottom,0px),env(safe-area-inset-bottom,0px))+20px)] left-1/2 -translate-x-1/2'
+            : 'bottom-[calc(max(var(--ak-inset-bottom,0px),env(safe-area-inset-bottom,0px))+86px)] left-1/2 -translate-x-1/2'
 
   const renderSheets = () => (
     <>
@@ -1042,7 +1069,7 @@ export function App() {
               </nav>
             </div>
 
-            <VoiceTextDock compactLandscape />
+            {!hasEmbeddedVoiceDock && <VoiceTextDock compactLandscape />}
           </aside>
         )}
 
@@ -1067,44 +1094,42 @@ export function App() {
       {layoutEditing ? (
         renderEditTopBar(false)
       ) : (
-        <header className="ak-chrome shrink-0 flex items-center justify-between gap-2 px-4 pb-1.5 safe-top">
-          {renderHostStatusPill()}
-
-          <div className="flex items-center gap-1 shrink-0">
-            <button
-              type="button"
-              onClick={() => {
-                triggerHaptic('tap')
-                setLayoutEditing(true)
-              }}
-              aria-label="自定义布局"
-              className="ak-text-2 w-8 h-8 rounded-[12px] inline-flex items-center justify-center hover:opacity-90 active:scale-95 transition-transform"
-            >
-              <LayoutGrid className="w-4 h-4" />
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                triggerHaptic('tap')
-                setFeelSheetOpen(true)
-              }}
-              aria-label="全局设置"
-              className="ak-text-2 w-8 h-8 rounded-[12px] inline-flex items-center justify-center hover:opacity-90 active:scale-95 transition-transform"
-            >
-              <SlidersHorizontal className="w-4 h-4" />
-            </button>
-          </div>
-        </header>
-      )}
-
-      {renderMainStage(false)}
-
-      {layoutEditing ? (
-        renderEditInspectorDock()
-      ) : (
         <>
-          <nav aria-label="主工作区切换" className="ak-dock shrink-0 px-3.5 pt-1 pb-1.5">
+          <header className="ak-chrome shrink-0 flex items-center justify-between gap-2 px-4 pb-1.5 safe-top">
+            {renderHostStatusPill()}
+
+            <div className="flex items-center gap-1 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  triggerHaptic('tap')
+                  setLayoutEditing(true)
+                }}
+                aria-label="自定义布局"
+                className="ak-text-2 w-8 h-8 rounded-[12px] inline-flex items-center justify-center hover:opacity-90 active:scale-95 transition-transform"
+              >
+                <LayoutGrid className="w-4 h-4" />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  triggerHaptic('tap')
+                  setFeelSheetOpen(true)
+                }}
+                aria-label="全局设置"
+                className="ak-text-2 w-8 h-8 rounded-[12px] inline-flex items-center justify-center hover:opacity-90 active:scale-95 transition-transform"
+              >
+                <SlidersHorizontal className="w-4 h-4" />
+              </button>
+            </div>
+          </header>
+
+          <nav
+            aria-label="主工作区切换"
+            data-testid="top-workspace-nav"
+            className="ak-chrome shrink-0 px-3.5 pt-0.5 pb-1.5"
+          >
             <div className="ak-seg grid grid-cols-3 p-0.5 rounded-[18px] border text-xs">
               {navItems.map((item) => {
                 const active = workspaceMode === item.id
@@ -1128,10 +1153,12 @@ export function App() {
               })}
             </div>
           </nav>
-
-          <VoiceTextDock />
         </>
       )}
+
+      {renderMainStage(false)}
+
+      {layoutEditing ? renderEditInspectorDock() : !hasEmbeddedVoiceDock && <VoiceTextDock />}
 
       {renderSheets()}
     </div>

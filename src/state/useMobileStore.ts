@@ -1241,6 +1241,22 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
       const page = deck.pages.find((p) => p.id === pageId)
       if (!page) return null
       const zones = normalizePageZones(page)
+      if (kind === 'voice-dock') {
+        const existing = zones.find((z) => z.kind === 'voice-dock')
+        if (existing) {
+          if (layoutEditing) {
+            set({
+              selectedEditItem: {
+                kind: 'zone',
+                pageId,
+                zoneId: existing.id,
+              },
+            })
+          }
+          get().showHudToast('当前页面已有语音输入栏')
+          return existing
+        }
+      }
       if (zones.length >= MAX_ZONES_PER_PAGE) {
         set({ errorToast: `单页最多支持 ${MAX_ZONES_PER_PAGE} 个组件` })
         return null
