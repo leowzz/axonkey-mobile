@@ -448,6 +448,12 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
           }
           set({ versionCompatNotice: notice, pairingOpen: false })
         },
+        onReconnectScheduled: (attempt) => {
+          if (appPausedRuntime) return
+          if (attempt === 3 || (attempt > 3 && (attempt - 3) % 4 === 0)) {
+            discoverNativeLanHosts(600)
+          }
+        },
         onVoiceAborted: () => {
           setVoiceRecordingActive(false)
           if (get().voiceSessionState !== 'idle' || get().voiceLevel !== 0) {

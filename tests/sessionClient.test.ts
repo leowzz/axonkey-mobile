@@ -441,4 +441,62 @@ describe('MobileSessionClient', () => {
       layoutPatch: { scrollSensitivity: 2.2 },
     })
   })
+
+  it('backs off reconnect up to 10s, halts retries while backgrounded, and reconnects immediately on foreground resume', () => {
+    vi.useFakeTimers()
+    try {
+      const scheduled: Array<{ attempt: number; delayMs: number }> = []
+      const transports: FakeTransport[] = []
+      const client = new MobileSessionClient(
+        {
+          onReconnectScheduled: (attempt, delayMs) => scheduled.push({ attempt, delayMs }),
+        },
+        'TestPhone',
+        () => 1000,
+      )
+
+      client.connectToHost(
+        {
+          hostId: 'h1',
+          hostName: 'PC',
+          addrs: ['127.0.0.1:9999'],
+          caCertDerB64: 'CA',
+          peerId: 'p1',
+          peerToken: 'tok',
+          lastConnectedAt: 0,
+        },
+        () => {
+          const t = new FakeTransport(false)
+          transports.push(t)
+          return t
+        },
+      )
+
+      // Walk through the backoff ladder: 200 -> 500 -> 1500 -> 3000 -> 5000 -> 10000 -> 10000
+      const expectedDelays = [200, 500, 1500, 3000, 5000, 10000, 10000]
+      for (const delay of expectedDelays) {
+        transports.at(-1)!.close('network_drop')
+        expect(scheduled.at(-1)?.delayMs).toBe(delay)
+        vi.advanceTimersByTime(delay)
+      }
+      expect(transports).toHaveLength(1 + expectedDelays.length)
+
+      // Background while a reconnect timer is pending -> timer cancelled & zero background retries
+      transports.at(-1)!.close('network_drop')
+      const countBeforeBg = transports.length
+      client.handleVisibilityHidden()
+      vi.advanceTimersByTime(60_000)
+      expect(transports).toHaveLength(countBeforeBg)
+
+      // Returning to foreground immediately reconnects and resets backoff back to 200ms
+      client.handleVisibilityVisible()
+      expect(transports).toHaveLength(countBeforeBg + 1)
+      transports.at(-1)!.close('network_drop')
+      expect(scheduled.at(-1)).toEqual({ attempt: 1, delayMs: 200 })
+
+      client.disconnect('test_done')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })
