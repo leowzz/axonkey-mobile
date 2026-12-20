@@ -113,27 +113,36 @@ describe('RearVoiceDeck', () => {
     fireEvent.pointerDown(voiceBtn, { pointerId: 1, clientY: 100 })
     fireEvent.pointerUp(voiceBtn, { pointerId: 1, clientY: 100 })
     expect(mocks.startVoiceStream).toHaveBeenCalledTimes(1)
-    expect(screen.getByTestId('rear-voice-cancel-btn')).toBeTruthy()
+    const cancelBtn = screen.getByTestId('rear-voice-cancel-btn')
+    expect(cancelBtn).toBeTruthy()
 
-    fireEvent.pointerDown(voiceBtn, { pointerId: 2, clientY: 100 })
+    // Cancel button responds immediately on pointerDown
+    fireEvent.pointerDown(cancelBtn, { pointerId: 2 })
+    expect(mocks.cancelVoiceStream).toHaveBeenCalledTimes(1)
+    expect(screen.queryByTestId('rear-voice-cancel-btn')).toBeNull()
+
+    // Start again and stop normally
+    fireEvent.pointerDown(voiceBtn, { pointerId: 3, clientY: 100 })
+    fireEvent.pointerUp(voiceBtn, { pointerId: 3, clientY: 100 })
+    fireEvent.pointerDown(voiceBtn, { pointerId: 4, clientY: 100 })
     expect(mocks.stopVoiceStream).toHaveBeenCalledTimes(1)
 
     // Delete button sends remote.back tap
     const deleteBtn = screen.getByTestId('rear-delete-btn')
-    fireEvent.pointerDown(deleteBtn, { pointerId: 3 })
-    fireEvent.pointerUp(deleteBtn, { pointerId: 3 })
+    fireEvent.pointerDown(deleteBtn, { pointerId: 5 })
+    fireEvent.pointerUp(deleteBtn, { pointerId: 5 })
 
     // Send button sends remote.ok tap
     const sendBtn = screen.getByTestId('rear-send-btn')
-    fireEvent.pointerDown(sendBtn, { pointerId: 4 })
-    fireEvent.pointerUp(sendBtn, { pointerId: 4 })
+    fireEvent.pointerDown(sendBtn, { pointerId: 6 })
+    fireEvent.pointerUp(sendBtn, { pointerId: 6 })
 
     const sentFrames = mocks.sendControlFrame.mock.calls.map(([raw]) => JSON.parse(raw))
     expect(sentFrames.some((f) => f.type === 'tile.activate' && f.tileId === 'remote.back' && f.gesture === 'tap')).toBe(true)
     expect(sentFrames.some((f) => f.type === 'tile.activate' && f.tileId === 'remote.ok' && f.gesture === 'tap')).toBe(true)
 
-    // Back-to-main button invokes native display switch
-    fireEvent.click(screen.getByTestId('rear-back-to-main-btn'))
+    // Back-to-main button invokes native display switch on pointerDown
+    fireEvent.pointerDown(screen.getByTestId('rear-back-to-main-btn'), { pointerId: 7 })
     expect(mocks.moveToMainDisplay).toHaveBeenCalledTimes(1)
 
     // Returning to main display restores normal workspace

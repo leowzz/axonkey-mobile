@@ -354,13 +354,15 @@ export function RearVoiceDeck() {
             type="button"
             data-testid="rear-back-to-main-btn"
             aria-label="切回主屏"
-            onClick={() => {
+            onPointerDown={(e) => {
+              e.preventDefault()
+              e.stopPropagation()
               triggerHaptic('tap')
               requestMoveToMainDisplay()
             }}
-            className="w-5 h-5 rounded-full bg-white/[0.12] text-[#d1d1d6] inline-flex items-center justify-center shrink-0 active:scale-90 transition-transform"
+            className="w-6 h-6 rounded-full bg-white/[0.14] text-[#d1d1d6] inline-flex items-center justify-center shrink-0 touch-none active:scale-90 transition-transform"
           >
-            <Smartphone className="w-3 h-3" aria-hidden="true" />
+            <Smartphone className="w-3.5 h-3.5" aria-hidden="true" />
           </button>
         </header>
 
@@ -432,8 +434,12 @@ export function RearVoiceDeck() {
               type="button"
               data-testid="rear-voice-cancel-btn"
               aria-label="取消语音"
-              onClick={handleCancelLockedVoice}
-              className="w-9 rounded-[16px] bg-rose-500/20 border border-rose-400/50 text-rose-300 inline-flex items-center justify-center shrink-0 active:scale-95 transition-transform"
+              onPointerDown={(e) => {
+                e.preventDefault()
+                e.stopPropagation()
+                handleCancelLockedVoice()
+              }}
+              className="w-12 rounded-[18px] bg-rose-500/25 border border-rose-400/60 text-rose-200 inline-flex items-center justify-center shrink-0 touch-none active:scale-95 transition-transform"
             >
               <X className="w-4 h-4" aria-hidden="true" />
             </button>

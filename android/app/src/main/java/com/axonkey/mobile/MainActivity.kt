@@ -110,6 +110,7 @@ class MainActivity : ComponentActivity() {
 
     private val qrScanLauncher = registerForActivityResult(ScanContract()) { result ->
         qrScannerOpen = false
+        RearFlipRuntime.qrScannerOpen = false
         val raw = result.contents
         if (!raw.isNullOrBlank()) {
             val quoted = JSONObject.quote(raw)
@@ -166,10 +167,12 @@ class MainActivity : ComponentActivity() {
                 }
             },
             onVoiceLevel = { level ->
+                RearFlipRuntime.isVoiceCapturing = voiceController.isCapturing()
                 val formatted = String.format(Locale.US, "%.4f", level.coerceIn(0.0, 1.0))
                 emitJs("window.__axonkeyNativeOnVoiceLevel && window.__axonkeyNativeOnVoiceLevel($formatted);")
             },
             onVoiceAborted = { reason ->
+                RearFlipRuntime.isVoiceCapturing = false
                 val quoted = JSONObject.quote(reason)
                 emitJs("window.__axonkeyNativeOnVoiceAborted && window.__axonkeyNativeOnVoiceAborted($quoted);")
             }
@@ -187,8 +190,6 @@ class MainActivity : ComponentActivity() {
 
         rearDisplayController = RearDisplayController(
             activity = this,
-            isVoiceCapturing = { ::voiceController.isInitialized && voiceController.isCapturing() },
-            canAutoFlip = { !qrScannerOpen && isActivityResumed },
             onDisplayModeChanged = { isRear, displayId ->
                 runOnUiThread {
                     if (!isDestroyed) {
@@ -294,9 +295,19 @@ class MainActivity : ComponentActivity() {
         }
 
         setContentView(webView)
-        webView.addOnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
-            val sizeChanged = (right - left) != (oldRight - oldLeft) || (bottom - top) != (oldBottom - oldTop)
-            if (sizeChanged && ::rearDisplayController.isInitialized && rearDisplayController.isOnRearDisplay()) {
+        webView.addOnLayoutChangeListener { view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
+            val w = right - left
+            val h = bottom - top
+            val sizeChanged = w != (oldRight - oldLeft) || h != (oldBottom - oldTop)
+            val isRear = ::rearDisplayController.isInitialized && rearDisplayController.isOnRearDisplay()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                view.systemGestureExclusionRects = if (isRear && w > 0 && h > 0) {
+                    listOf(android.graphics.Rect(0, 0, w, h))
+                } else {
+                    emptyList()
+                }
+            }
+            if (sizeChanged && isRear) {
                 dispatchRearDisplayMetricsToWeb(true)
             }
         }
@@ -910,6 +921,7 @@ class MainActivity : ComponentActivity() {
         fun openQrScanner() {
             runOnUiThread {
                 qrScannerOpen = true
+                RearFlipRuntime.qrScannerOpen = true
                 val options = ScanOptions().apply {
                     setDesiredBarcodeFormats(ScanOptions.QR_CODE)
                     setPrompt("扫描桌面端 Axonkey 配对二维码")
@@ -1177,16 +1189,22 @@ class MainActivity : ComponentActivity() {
         fun installDownloadedApk(): Boolean = appUpdateInstaller.installPendingApk()
 
         @JavascriptInterface
-        fun startVoiceStream(requestId: String): Double = voiceController.startVoiceStream(requestId)
+        fun startVoiceStream(requestId: String): Double {
+            val streamId = voiceController.startVoiceStream(requestId)
+            RearFlipRuntime.isVoiceCapturing = streamId > 0.0 || voiceController.isCapturing()
+            return streamId
+        }
 
         @JavascriptInterface
         fun stopVoiceStream(streamId: Double, requestId: String) {
             voiceController.stopVoiceStream(streamId, requestId)
+            RearFlipRuntime.isVoiceCapturing = false
         }
 
         @JavascriptInterface
         fun cancelVoiceStream(streamId: Double, reason: String) {
             voiceController.cancelVoiceStream(streamId, reason)
+            RearFlipRuntime.isVoiceCapturing = false
         }
 
         @JavascriptInterface
