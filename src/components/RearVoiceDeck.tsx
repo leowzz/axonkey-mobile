@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { CornerDownLeft, Delete, Mic, Smartphone, Square, X } from 'lucide-react'
+import { CornerDownLeft, Delete, Mic, Smartphone, Square } from 'lucide-react'
 import { clsx } from 'clsx'
 import { registerPendingTileRequest, useMobileStore } from '../state/useMobileStore'
 import {
@@ -265,13 +265,6 @@ export function RearVoiceDeck() {
     }
   }
 
-  const handleCancelLockedVoice = () => {
-    gestureRef.current.pointerId = null
-    gestureRef.current.canceling = false
-    setCanceling(false)
-    finishVoiceCapture(true)
-  }
-
   const handleDeletePointerDown = (e: React.PointerEvent<HTMLButtonElement>) => {
     e.currentTarget.setPointerCapture?.(e.pointerId)
     setDeletePressed(true)
@@ -367,7 +360,7 @@ export function RearVoiceDeck() {
         </header>
 
         {/* Primary oversized Voice Speak / Stop button */}
-        <div className="flex-[1.35] min-h-0 flex items-stretch gap-1.5 mb-1.5">
+        <div className="flex-[1.35] min-h-0 flex items-stretch mb-1.5">
           <button
             type="button"
             data-testid="rear-voice-btn"
@@ -428,22 +421,6 @@ export function RearVoiceDeck() {
               </>
             )}
           </button>
-
-          {connected && isLocked && (
-            <button
-              type="button"
-              data-testid="rear-voice-cancel-btn"
-              aria-label="取消语音"
-              onPointerDown={(e) => {
-                e.preventDefault()
-                e.stopPropagation()
-                handleCancelLockedVoice()
-              }}
-              className="w-12 rounded-[18px] bg-rose-500/25 border border-rose-400/60 text-rose-200 inline-flex items-center justify-center shrink-0 touch-none active:scale-95 transition-transform"
-            >
-              <X className="w-4 h-4" aria-hidden="true" />
-            </button>
-          )}
         </div>
 
         {/* Bottom oversized Delete & Send buttons */}

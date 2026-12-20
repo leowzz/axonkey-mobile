@@ -108,23 +108,14 @@ describe('RearVoiceDeck', () => {
 
     expect(screen.getByTestId('rear-voice-deck')).toBeTruthy()
 
-    // Toggle voice start & stop
+    // Toggle voice start & stop with single full-width button
     const voiceBtn = screen.getByTestId('rear-voice-btn')
     fireEvent.pointerDown(voiceBtn, { pointerId: 1, clientY: 100 })
     fireEvent.pointerUp(voiceBtn, { pointerId: 1, clientY: 100 })
     expect(mocks.startVoiceStream).toHaveBeenCalledTimes(1)
-    const cancelBtn = screen.getByTestId('rear-voice-cancel-btn')
-    expect(cancelBtn).toBeTruthy()
-
-    // Cancel button responds immediately on pointerDown
-    fireEvent.pointerDown(cancelBtn, { pointerId: 2 })
-    expect(mocks.cancelVoiceStream).toHaveBeenCalledTimes(1)
     expect(screen.queryByTestId('rear-voice-cancel-btn')).toBeNull()
 
-    // Start again and stop normally
-    fireEvent.pointerDown(voiceBtn, { pointerId: 3, clientY: 100 })
-    fireEvent.pointerUp(voiceBtn, { pointerId: 3, clientY: 100 })
-    fireEvent.pointerDown(voiceBtn, { pointerId: 4, clientY: 100 })
+    fireEvent.pointerDown(voiceBtn, { pointerId: 2, clientY: 100 })
     expect(mocks.stopVoiceStream).toHaveBeenCalledTimes(1)
 
     // Delete button sends remote.back tap
