@@ -687,11 +687,11 @@ class MainActivity : ComponentActivity() {
         val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
         runCatching {
             val req = rearAudioFocusRequest ?: AudioFocusRequest.Builder(
-                AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE
+                AudioManager.AUDIOFOCUS_GAIN
             )
                 .setAudioAttributes(
                     AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_ASSISTANT)
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
                         .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                         .build()
                 )

@@ -104,6 +104,9 @@ class RearFlipService : Service(), SensorEventListener {
     @Volatile
     private var enteredRearFromBackground = false
 
+    @Volatile
+    private var suspendedMainComponent: String? = null
+
     private var screenReceiverRegistered = false
 
     private val pauseSensorIfSleepingRunnable = Runnable {
@@ -433,11 +436,18 @@ class RearFlipService : Service(), SensorEventListener {
 
     private data class TaskEntry(val taskId: Int, val displayId: Int, val visible: Boolean)
 
-    private fun findOwnTask(pkg: String): TaskEntry? {
+    private data class StackSnapshot(
+        val ownTask: TaskEntry?,
+        val topMainComponent: String?,
+    )
+
+    private fun inspectStacks(pkg: String): StackSnapshot {
         val stackOut = runRootShell("am stack list")
-        if (!stackOut.ok) return null
+        if (!stackOut.ok) return StackSnapshot(null, null)
 
         var currentDisplayId = 0
+        var ownTask: TaskEntry? = null
+        var topMainComponent: String? = null
         for (line in stackOut.output.lineSequence()) {
             val trimmed = line.trim()
             if (trimmed.startsWith("RootTask")) {
@@ -447,14 +457,32 @@ class RearFlipService : Service(), SensorEventListener {
                 }
                 continue
             }
-            if (trimmed.contains("taskId=") && trimmed.contains("$pkg/")) {
+            if (!trimmed.contains("taskId=")) continue
+            val visible = trimmed.contains("visible=true")
+            if (ownTask == null && trimmed.contains("$pkg/")) {
                 val tid = TASK_ID_REGEX.find(trimmed)?.groupValues?.get(1)?.toIntOrNull()
-                    ?: continue
-                val visible = trimmed.contains("visible=true")
-                return TaskEntry(tid, currentDisplayId, visible)
+                if (tid != null) {
+                    ownTask = TaskEntry(tid, currentDisplayId, visible)
+                }
+                continue
+            }
+            if (topMainComponent == null && currentDisplayId == 0 && visible) {
+                val comp = TASK_COMPONENT_REGEX.find(trimmed)?.groupValues?.get(1)
+                if (comp != null && !isLauncherOrOwnComponent(comp, pkg)) {
+                    topMainComponent = comp
+                }
             }
         }
-        return null
+        return StackSnapshot(ownTask, topMainComponent)
+    }
+
+    private fun isLauncherOrOwnComponent(component: String, ownPkg: String): Boolean {
+        val pkg = component.substringBefore('/')
+        return pkg == ownPkg ||
+            pkg == "com.miui.home" ||
+            pkg == "com.xiaomi.subscreencenter" ||
+            pkg == "com.android.launcher" ||
+            pkg == "com.android.launcher3"
     }
 
     private fun bringPackageToRearDisplay(
@@ -462,45 +490,40 @@ class RearFlipService : Service(), SensorEventListener {
         rearId: Int,
         wasInForegroundOnMain: Boolean,
     ): ShellResult {
-        // Fast path: when MainActivity is already alive in this process, move in a single su call
-        // without paying for an extra `am stack list` subprocess first.
-        val knownTaskId = RearFlipRuntime.mainActivityTaskId
-        if (knownTaskId >= 0) {
-            val fastCmd = if (RearFlipRuntime.isMainActivityOnRear) {
-                // Already on display 1 behind SubScreenLauncher: quick bounce brings it to top.
-                "input -d $rearId keyevent 224 && sleep 0.06 && " +
-                    "cmd activity display move-stack $knownTaskId 0 && " +
-                    "cmd activity display move-stack $knownTaskId $rearId"
-            } else {
-                "input -d $rearId keyevent 224 && sleep 0.06 && " +
-                    "cmd activity display move-stack $knownTaskId $rearId"
-            }
-            val fastRes = runRootShell(fastCmd)
-            if (fastRes.ok) return ShellResult(true)
-        }
-
-        var task = findOwnTask(pkg)
+        var snapshot = inspectStacks(pkg)
+        var task = snapshot.ownTask
         if (task == null) {
             // Cold-start MainActivity first so WindowManager creates a RootTask we can move.
             val startRes = runRootShell("am start -n $pkg/com.axonkey.mobile.MainActivity")
             if (!startRes.ok) return startRes
             SystemClock.sleep(260L)
-            task = findOwnTask(pkg)
+            snapshot = inspectStacks(pkg)
+            task = snapshot.ownTask
         }
         val taskId = task?.taskId ?: RearFlipRuntime.mainActivityTaskId
         if (taskId < 0) {
             return ShellResult(false, error = "未找到 Axonkey 任务，请先打开一次应用")
         }
 
-        val wakePrefix = "input -d $rearId keyevent 224 && sleep 0.08 && "
+        // Pause any foreground main-screen media app (e.g. short-video players that ignore
+        // AudioFocus while resumed) by briefly sending display 0 to Home, and remember its
+        // component so flipping back face-up restores the user right where they left off.
+        val componentToSuspend = if (!wasInForegroundOnMain) snapshot.topMainComponent else null
+        suspendedMainComponent = componentToSuspend
+        val pauseMainPrefix = if (componentToSuspend != null) {
+            "am start --display 0 -a android.intent.action.MAIN -c android.intent.category.HOME >/dev/null 2>&1; "
+        } else {
+            ""
+        }
+
+        val wakePrefix = "${pauseMainPrefix}input -d $rearId keyevent 224 && sleep 0.06 && "
         val moveCmd = when {
             task != null && task.displayId == rearId && task.visible -> {
-                "input -d $rearId keyevent 224"
+                "${pauseMainPrefix}input -d $rearId keyevent 224"
             }
             task != null && task.displayId == rearId -> {
                 // HyperOS blocks am start --display 1 over SubScreenLauncher, whereas a quick
-                // 0 -> rear move-stack brings our task directly to the top of display 1 without
-                // replacing the user's current main-screen app.
+                // 0 -> rear move-stack brings our task directly to the top of display 1.
                 "${wakePrefix}cmd activity display move-stack $taskId 0 && cmd activity display move-stack $taskId $rearId"
             }
             else -> {
@@ -509,28 +532,36 @@ class RearFlipService : Service(), SensorEventListener {
         }
 
         val res = runRootShell(moveCmd)
-        if (!res.ok) return res
-
-        if (!wasInForegroundOnMain) {
-            // Moving our task off display 0 naturally exposes the user's main-screen app.
+        if (!res.ok) {
+            suspendedMainComponent = null
+            return res
         }
         return ShellResult(true)
     }
 
     private fun dismissRearToSubScreenLauncher(): ShellResult {
-        // Restore official Xiaomi rear launcher on display 1 without touching display 0 at all.
-        return runRootShell(
-            "am start --display 1 -n com.xiaomi.subscreencenter/com.xiaomi.subscreencenter.SubScreenLauncher"
-        )
+        val restoreComponent = suspendedMainComponent
+        suspendedMainComponent = null
+        val dismissRear =
+            "am start --display 1 -n com.xiaomi.subscreencenter/com.xiaomi.subscreencenter.SubScreenLauncher >/dev/null 2>&1"
+        val cmd = if (restoreComponent != null) {
+            "$dismissRear; " +
+                "(am start --display 0 -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -f 0x10200000 -n $restoreComponent >/dev/null 2>&1 || " +
+                "am start --display 0 -f 0x10020000 -n $restoreComponent >/dev/null 2>&1)"
+        } else {
+            dismissRear
+        }
+        return runRootShell(cmd)
     }
 
     private fun movePackageToMainDisplay(pkg: String): ShellResult {
-        val taskId = findOwnTask(pkg)?.taskId ?: RearFlipRuntime.mainActivityTaskId
+        suspendedMainComponent = null
+        val taskId = inspectStacks(pkg).ownTask?.taskId ?: RearFlipRuntime.mainActivityTaskId
         if (taskId < 0) {
             return runRootShell("am start --display 0 -n $pkg/com.axonkey.mobile.MainActivity")
         }
         return runRootShell(
-            "input -d 0 keyevent 224 && sleep 0.1 && cmd activity display move-stack $taskId 0"
+            "input -d 0 keyevent 224 && sleep 0.08 && cmd activity display move-stack $taskId 0"
         )
     }
 
@@ -625,6 +656,7 @@ class RearFlipService : Service(), SensorEventListener {
 
         private val DISPLAY_ID_REGEX = Regex("displayId=(\\d+)")
         private val TASK_ID_REGEX = Regex("taskId=(\\d+):")
+        private val TASK_COMPONENT_REGEX = Regex("taskId=\\d+:\\s+([A-Za-z0-9._]+/[A-Za-z0-9._$]+)")
 
         const val ACTION_START = "com.axonkey.mobile.action.START_REAR_FLIP"
         const val ACTION_STOP = "com.axonkey.mobile.action.STOP_REAR_FLIP"
