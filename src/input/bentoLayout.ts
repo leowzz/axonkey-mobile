@@ -165,7 +165,10 @@ export function normalizePageZones(page: MobileDeckPage): MobileDeckZone[] {
           id: zoneId,
           kind: 'pointer-pad',
           pointerMode: z.pointerMode === 'relative' ? 'relative' : 'trackpad',
-          ...(z.padHeight === 'compact' || z.padHeight === 'standard' || z.padHeight === 'tall'
+          ...(z.padHeight === 'compact' ||
+          z.padHeight === 'standard' ||
+          z.padHeight === 'tall' ||
+          z.padHeight === 'fill'
             ? { padHeight: z.padHeight }
             : {}),
           ...(typeof z.showButtons === 'boolean' ? { showButtons: z.showButtons } : {}),
@@ -179,7 +182,10 @@ export function normalizePageZones(page: MobileDeckPage): MobileDeckZone[] {
           ...z,
           id: zoneId,
           kind: 'gesture-pad',
-          ...(z.padHeight === 'compact' || z.padHeight === 'standard' || z.padHeight === 'tall'
+          ...(z.padHeight === 'compact' ||
+          z.padHeight === 'standard' ||
+          z.padHeight === 'tall' ||
+          z.padHeight === 'fill'
             ? { padHeight: z.padHeight }
             : {}),
           tileIds: normalizeGesturePadSlotIds(Array.isArray(z.tileIds) ? z.tileIds : []),
@@ -600,7 +606,7 @@ export function createPageFromTemplate(
           id: `${pageId}-pointer-pad`,
           kind: 'pointer-pad',
           pointerMode: 'trackpad',
-          padHeight: 'tall',
+          padHeight: 'fill',
           showButtons: true,
           tileIds: [],
         },

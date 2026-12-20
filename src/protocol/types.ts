@@ -73,7 +73,7 @@ export interface ForegroundContext {
 export type PageLayout = 'remote' | 'grid'
 export type DeckZoneKind = 'bento-grid' | 'dpad-3x3' | 'pointer-pad' | 'gesture-pad' | 'voice-dock'
 export type EmbeddedPointerMode = 'trackpad' | 'relative'
-export type EmbeddedPadHeight = 'compact' | 'standard' | 'tall'
+export type EmbeddedPadHeight = 'compact' | 'standard' | 'tall' | 'fill'
 
 export type SystemTouchpadGesture =
   | 'three_finger_up'

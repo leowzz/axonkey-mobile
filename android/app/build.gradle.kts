@@ -1,15 +1,29 @@
 import java.util.Base64
+import java.util.Properties
 
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
 }
 
+// Local persistent signing fallback: ~/.config/axonkey-mobile/signing.properties
+// Environment variables always take precedence (used by CI).
+val localSigningProps = Properties().apply {
+    val propsFile = File(System.getProperty("user.home"), ".config/axonkey-mobile/signing.properties")
+    if (propsFile.isFile) {
+        propsFile.inputStream().use { load(it) }
+    }
+}
+
 val releaseKeystorePath = System.getenv("ANDROID_KEYSTORE_PATH")?.trim().orEmpty()
+    .ifEmpty { localSigningProps.getProperty("storeFile")?.trim().orEmpty() }
 val releaseKeystoreB64 = System.getenv("ANDROID_KEYSTORE_BASE64")?.trim().orEmpty()
 val releaseKeystorePass = System.getenv("ANDROID_KEYSTORE_PASSWORD")?.trim().orEmpty()
+    .ifEmpty { localSigningProps.getProperty("storePassword")?.trim().orEmpty() }
 val releaseKeyAlias = System.getenv("ANDROID_KEY_ALIAS")?.trim().orEmpty()
+    .ifEmpty { localSigningProps.getProperty("keyAlias")?.trim().orEmpty() }
 val releaseKeyPass = System.getenv("ANDROID_KEY_PASSWORD")?.trim().orEmpty()
+    .ifEmpty { localSigningProps.getProperty("keyPassword")?.trim().orEmpty() }
 
 val resolvedKeystoreFile: File? = when {
     releaseKeystorePath.isNotEmpty() && File(releaseKeystorePath).isFile -> File(releaseKeystorePath)
