@@ -80,6 +80,56 @@ describe('useMobileStore (LAN Auto-Discovery, Live Telemetry & Contextual Edit S
     expect(JSON.parse(savedCredentialsJson)[0].addrs).toEqual(['192.168.1.88:59876'])
   })
 
+  it('keeps the selected host and retry delay when a LAN scan returns during backoff', () => {
+    vi.useFakeTimers()
+    try {
+      const host = {
+        hostId: 'pc-a', hostName: 'A', addrs: ['192.168.1.10:50123'],
+        caCertDerB64: 'CERT', peerId: 'peer-a', peerToken: 'token-a', lastConnectedAt: 1,
+      }
+      const other = { hostId: 'pc-b', hostName: 'B', addrs: ['192.168.1.20:50123'] }
+      saveHostProfile({ ...host, ...other, peerId: 'peer-b', peerToken: 'token-b' })
+      const store = useMobileStore.getState()
+      store.connectSavedHost(host)
+      for (const delay of [200, 500]) {
+        window.__axonkeyNativeOnClose?.(1006, 'network_drop')
+        vi.advanceTimersByTime(delay)
+      }
+      window.__axonkeyNativeOnClose?.(1006, 'network_drop')
+      expect(window.AxonkeyNative!.discoverLanHosts).toHaveBeenCalledWith(600)
+      store.applyDiscoveredHosts([{ ...other, port: 50123 }])
+      expect(useMobileStore.getState().hostId).toBe(host.hostId)
+      store.applyDiscoveredHosts([{ ...host, port: 50123 }])
+      vi.advanceTimersByTime(1499)
+      expect(connectUrls).toHaveLength(3)
+      vi.advanceTimersByTime(1)
+      expect(connectUrls).toHaveLength(4)
+      store.disconnect()
+      store.applyDiscoveredHosts([{ ...host, port: 50123, addrs: ['192.168.1.11:50123'] }])
+      expect(connectUrls).toHaveLength(4)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('does not open a connection when discovery finishes in the background', () => {
+    const store = useMobileStore.getState()
+    store.init()
+    const host = {
+      hostId: 'pc-a', hostName: 'A', addrs: ['192.168.1.10:50123'],
+      caCertDerB64: 'CERT', peerId: 'peer-a', peerToken: 'token-a', lastConnectedAt: 1,
+    }
+    store.connectSavedHost(host)
+    window.__axonkeyNativeOnLifecycle?.('paused')
+    try {
+      store.applyDiscoveredHosts([{ ...host, port: 50123, addrs: ['192.168.1.12:50123'] }])
+      expect(connectUrls).toHaveLength(1)
+    } finally {
+      window.__axonkeyNativeOnLifecycle?.('resumed')
+    }
+    expect(connectUrls).toHaveLength(2)
+  })
+
   it('wires native voice level, gyro guard & Plan B theme system bar callbacks cleanly', () => {
     const setSystemBarThemeMock = vi.fn()
     window.AxonkeyNative!.setSystemBarTheme = setSystemBarThemeMock

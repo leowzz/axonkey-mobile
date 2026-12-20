@@ -776,39 +776,24 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
 
       const discoveredMap = new Map(discovered.map((d) => [d.hostId, d]))
       let latestSaved = prevSaved
-      let bestMatch: { updated: SavedHostProfile; prevPrimaryAddr: string | undefined } | null = null
+      let target: SavedHostProfile | null = null
 
       for (const saved of prevSaved) {
         const announce = discoveredMap.get(saved.hostId)
         if (!announce || announce.addrs.length === 0) continue
-        const prevPrimary = saved.addrs[0]
         const res = updateSavedHostAddrs(saved.hostId, announce.addrs, announce.hostName)
         latestSaved = res.hosts
-        if (!bestMatch && res.updated) {
-          bestMatch = { updated: res.updated, prevPrimaryAddr: prevPrimary }
-        }
+        if (saved.hostId === get().hostId) target = res.updated
       }
 
       if (latestSaved !== prevSaved) {
         set({ savedHosts: latestSaved })
       }
 
-      if (!bestMatch) return
-      const state = get()
-      if (state.phase === 'active') return
-
-      const newPrimary = bestMatch.updated.addrs[0]
-      const addrChanged =
-        bestMatch.prevPrimaryAddr !== newPrimary || state.connectingHostAddr !== newPrimary
-      const needsImmediateConnect =
-        state.phase === 'disconnected' ||
-        state.phase === 'closed' ||
-        state.hostId !== bestMatch.updated.hostId ||
-        addrChanged
-
-      if (needsImmediateConnect) {
-        get().connectSavedHost(bestMatch.updated)
-      }
+      const { phase, connectingHostAddr } = get()
+      if (!target || !connectingHostAddr || appPausedRuntime || phase === 'active') return
+      // An unchanged discovery result must not restart the reconnect backoff.
+      if (target.addrs[0] !== connectingHostAddr) get().connectSavedHost(target)
     },
 
     forgetHost: (hostId) => {
