@@ -8,10 +8,16 @@ import android.content.pm.ActivityInfo
 import android.content.res.Configuration
 import android.graphics.Color
 import android.hardware.display.DisplayManager
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
+import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.Parcel
+import android.os.SystemClock
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
@@ -83,6 +89,33 @@ class MainActivity : ComponentActivity() {
     private var preferredMainOrientationMode: String = "portrait"
     private var preferredMainKeepScreenOn: Boolean = false
     private var webViewCreatedDensity: Float = 1f
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var rearAudioFocusHeld: Boolean = false
+    private var rearAudioFocusRequest: AudioFocusRequest? = null
+    private var rearFocusEnteredAtMs: Long = 0L
+    private var rearFocusReassertCount: Int = 0
+    private val rearAudioFocusListener = AudioManager.OnAudioFocusChangeListener { change ->
+        if (
+            rearAudioFocusHeld &&
+            (change == AudioManager.AUDIOFOCUS_LOSS || change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) &&
+            rearFocusReassertCount < 2 &&
+            SystemClock.elapsedRealtime() - rearFocusEnteredAtMs < 800L
+        ) {
+            rearFocusReassertCount += 1
+            mainHandler.removeCallbacks(reassertRearAudioFocusRunnable)
+            mainHandler.postDelayed(reassertRearAudioFocusRunnable, 140L)
+        }
+    }
+    private val reassertRearAudioFocusRunnable = Runnable {
+        if (
+            !isDestroyed &&
+            isActivityResumed &&
+            ::rearDisplayController.isInitialized &&
+            rearDisplayController.isOnRearDisplay()
+        ) {
+            requestRearAudioFocusNow()
+        }
+    }
     @Volatile
     private var qrScannerOpen: Boolean = false
     @Volatile
@@ -485,6 +518,7 @@ class MainActivity : ComponentActivity() {
             }
         }
         applyMiuiDisableSubscreenDoubleTapFlag()
+        syncRearAudioFocus(isRear && isActivityResumed)
         applyOrientationSystemBars(resources.configuration)
         dispatchRearDisplayMetricsToWeb(isRear)
         if (::webView.isInitialized) {
@@ -628,6 +662,52 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun syncRearAudioFocus(active: Boolean) {
+        if (active) {
+            if (!rearAudioFocusHeld) {
+                rearAudioFocusHeld = true
+                rearFocusEnteredAtMs = SystemClock.elapsedRealtime()
+                rearFocusReassertCount = 0
+                requestRearAudioFocusNow()
+                // Re-assert once after display transition settles in case the main-screen media
+                // app briefly received onResume() and reclaimed audio focus.
+                mainHandler.removeCallbacks(reassertRearAudioFocusRunnable)
+                mainHandler.postDelayed(reassertRearAudioFocusRunnable, 180L)
+            }
+        } else {
+            mainHandler.removeCallbacks(reassertRearAudioFocusRunnable)
+            if (rearAudioFocusHeld) {
+                rearAudioFocusHeld = false
+                abandonRearAudioFocusNow()
+            }
+        }
+    }
+
+    private fun requestRearAudioFocusNow() {
+        val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+        runCatching {
+            val req = rearAudioFocusRequest ?: AudioFocusRequest.Builder(
+                AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE
+            )
+                .setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_ASSISTANT)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build()
+                )
+                .setOnAudioFocusChangeListener(rearAudioFocusListener, mainHandler)
+                .build()
+                .also { rearAudioFocusRequest = it }
+            am.requestAudioFocus(req)
+        }
+    }
+
+    private fun abandonRearAudioFocusNow() {
+        val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+        val req = rearAudioFocusRequest ?: return
+        runCatching { am.abandonAudioFocusRequest(req) }
+    }
+
     private fun resolveRequestedOrientation(mode: String): Int {
         return when (mode) {
             "landscape" -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
@@ -710,6 +790,9 @@ class MainActivity : ComponentActivity() {
         if (::rearDisplayController.isInitialized) {
             rearDisplayController.onPause()
         }
+        // Always release rear audio focus on pause so dismissing behind SubScreenLauncher never
+        // leaks focus; moving onto the rear display immediately re-acquires it in onResume().
+        syncRearAudioFocus(false)
         if (!transferring) {
             voiceController.onPause()
             emitJs("window.__axonkeyNativeOnLifecycle && window.__axonkeyNativeOnLifecycle('paused');")
@@ -723,6 +806,7 @@ class MainActivity : ComponentActivity() {
         }
         if (::rearDisplayController.isInitialized) {
             rearDisplayController.onResume()
+            syncRearAudioFocus(rearDisplayController.isOnRearDisplay())
         }
         applyOrientationSystemBars(resources.configuration)
         if (::webView.isInitialized) {
@@ -734,6 +818,8 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        syncRearAudioFocus(false)
+        mainHandler.removeCallbacks(reassertRearAudioFocusRunnable)
         displayManager?.unregisterDisplayListener(displayListener)
         displayManager = null
         if (::rearDisplayController.isInitialized) {
