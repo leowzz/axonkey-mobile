@@ -1,5 +1,6 @@
 package com.axonkey.mobile
 
+import android.app.KeyguardManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -88,6 +89,7 @@ class RearFlipService : Service(), SensorEventListener {
 
     private var sensorManager: SensorManager? = null
     private var displayManager: DisplayManager? = null
+    private var keyguardManager: KeyguardManager? = null
     private var gravitySensor: Sensor? = null
     private var usesRawAccel = false
     private var sensorRegistered = false
@@ -119,7 +121,7 @@ class RearFlipService : Service(), SensorEventListener {
     private var screenReceiverRegistered = false
 
     private val pauseSensorIfSleepingRunnable = Runnable {
-        if (!moveInFlight && !RearFlipRuntime.isTransferring() && !hasAnyActiveDisplay()) {
+        if (!shouldMonitorFlip()) {
             unregisterGravityListener()
         }
     }
@@ -127,18 +129,23 @@ class RearFlipService : Service(), SensorEventListener {
     private val displayListener = object : DisplayManager.DisplayListener {
         override fun onDisplayAdded(displayId: Int) = syncSensorPowerState()
         override fun onDisplayRemoved(displayId: Int) = syncSensorPowerState()
-        override fun onDisplayChanged(displayId: Int) = syncSensorPowerState()
+        override fun onDisplayChanged(displayId: Int) {
+            syncSensorPowerState()
+            dismissRearIfLockedAndIdle()
+        }
     }
 
     private val screenReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             syncSensorPowerState()
+            dismissRearIfLockedAndIdle()
         }
     }
 
     override fun onCreate() {
         super.onCreate()
         displayManager = getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
+        keyguardManager = getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
         sensorManager = getSystemService(Context.SENSOR_SERVICE) as? SensorManager
         val gSensor = sensorManager?.getDefaultSensor(Sensor.TYPE_GRAVITY)
         if (gSensor != null) {
@@ -155,6 +162,7 @@ class RearFlipService : Service(), SensorEventListener {
         val filter = IntentFilter().apply {
             addAction(Intent.ACTION_SCREEN_ON)
             addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_USER_PRESENT)
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             registerReceiver(screenReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
@@ -204,26 +212,57 @@ class RearFlipService : Service(), SensorEventListener {
         super.onDestroy()
     }
 
-    private fun hasAnyActiveDisplay(): Boolean {
-        val displays = displayManager?.displays ?: return false
-        for (display in displays) {
-            val id = display.displayId
-            if (id < 0) continue
-            if (id == Display.DEFAULT_DISPLAY || (display.flags and Display.FLAG_PRESENTATION != 0)) {
-                if (display.state == Display.STATE_ON) {
-                    return true
-                }
+    private fun isKeyguardLocked(): Boolean {
+        val km = keyguardManager ?: return false
+        return km.isKeyguardLocked || km.isDeviceLocked
+    }
+
+    private fun isMainScreenLockedOrOff(): Boolean {
+        if (isKeyguardLocked()) return true
+        val mainDisplay = displayManager?.getDisplay(Display.DEFAULT_DISPLAY)
+        return mainDisplay != null && mainDisplay.state != Display.STATE_ON
+    }
+
+    private fun isRearDisplayOn(): Boolean {
+        val rearId = findRearDisplayId()
+        if (rearId == INVALID_DISPLAY_ID) return false
+        val rearDisplay = displayManager?.getDisplay(rearId) ?: return false
+        return rearDisplay.state == Display.STATE_ON
+    }
+
+    private fun shouldMonitorFlip(): Boolean {
+        if (moveInFlight || RearFlipRuntime.isTransferring()) return true
+        if (RearFlipRuntime.isMainActivityOnRear && RearFlipRuntime.isMainActivityResumed) {
+            return isRearDisplayOn()
+        }
+        return !isMainScreenLockedOrOff()
+    }
+
+    private fun dismissRearIfLockedAndIdle() {
+        if (moveInFlight || RearFlipRuntime.isTransferring()) return
+        if (!isKeyguardLocked()) return
+        if (RearFlipRuntime.isVoiceCapturing) return
+        if (!RearFlipRuntime.isMainActivityOnRear || !RearFlipRuntime.isMainActivityResumed) return
+        if (!isRearDisplayOn()) return
+        // If the front screen is locked and Axonkey is still sitting on top of the rear display,
+        // hand the rear display back to Xiaomi's native SubScreenLauncher.
+        moveInFlight = true
+        RearFlipRuntime.markTransferring(TRANSFER_GRACE_MS)
+        shellExecutor.execute {
+            dismissRearToSubScreenLauncher()
+            mainHandler.post {
+                moveInFlight = false
+                enteredRearFromBackground = false
             }
         }
-        return false
     }
 
     private fun syncSensorPowerState() {
         mainHandler.removeCallbacks(pauseSensorIfSleepingRunnable)
-        if (hasAnyActiveDisplay() || moveInFlight || RearFlipRuntime.isTransferring()) {
+        if (shouldMonitorFlip()) {
             registerGravityListener()
         } else {
-            // Brief grace window before pausing sensor when all displays turn off.
+            // Brief grace window before pausing sensor when locked or all displays turn off.
             mainHandler.postDelayed(pauseSensorIfSleepingRunnable, SLEEP_SENSOR_GRACE_MS)
         }
     }
@@ -335,6 +374,7 @@ class RearFlipService : Service(), SensorEventListener {
         if (posture == FlipPosture.FACE_DOWN) {
             if (holdMs < FLIP_TO_REAR_HOLD_MS) return
             if (RearFlipRuntime.qrScannerOpen) return
+            if (isMainScreenLockedOrOff()) return
             // Only trigger on a genuine transition into face-down or if rear isn't active yet
             // while avoiding repeated triggers when left lying face-down.
             if (!onRearActive && lastStablePosture != FlipPosture.FACE_DOWN) {
@@ -364,6 +404,7 @@ class RearFlipService : Service(), SensorEventListener {
 
     private fun triggerMoveToRear(automatic: Boolean) {
         if (moveInFlight) return
+        if (automatic && isMainScreenLockedOrOff()) return
         val rearId = findRearDisplayId()
         if (rearId == INVALID_DISPLAY_ID) {
             if (!automatic) notifyResult(false, true, "未检测到可用背屏")
@@ -643,7 +684,7 @@ class RearFlipService : Service(), SensorEventListener {
     }
 
     private fun dismissRearToSubScreenLauncher(): ShellResult {
-        val restoreComponent = suspendedMainComponent
+        val restoreComponent = if (isKeyguardLocked()) null else suspendedMainComponent
         suspendedMainComponent = null
         val rearId = findRearDisplayId().takeIf { it != INVALID_DISPLAY_ID } ?: PREFERRED_REAR_DISPLAY_ID
         val dismissRear =

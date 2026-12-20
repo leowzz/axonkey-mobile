@@ -552,7 +552,7 @@ class MainActivity : ComponentActivity() {
         wasOnRearDisplay = isRear
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
-            setShowWhenLocked(isRear)
+            setShowWhenLocked(false)
             setTurnScreenOn(isRear)
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
