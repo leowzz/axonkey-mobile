@@ -11,6 +11,7 @@ import android.hardware.display.DisplayManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Parcel
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
@@ -317,6 +318,7 @@ class MainActivity : ComponentActivity() {
         }
         onBackPressedDispatcher.addCallback(this, webBackCallback)
         applyWindowSystemBarTheme(resolveSystemNightMode(resources.configuration))
+        applyMiuiDisableSubscreenDoubleTapFlag()
         applyDisplayModeWindowConfig(rearDisplayController.isOnRearDisplay())
         webView.loadUrl("https://appassets.androidplatform.net/assets/web/index.html")
     }
@@ -482,6 +484,7 @@ class MainActivity : ComponentActivity() {
                 window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             }
         }
+        applyMiuiDisableSubscreenDoubleTapFlag()
         applyOrientationSystemBars(resources.configuration)
         dispatchRearDisplayMetricsToWeb(isRear)
         if (::webView.isInitialized) {
@@ -543,6 +546,14 @@ class MainActivity : ComponentActivity() {
             }
         }
 
+        // On Xiaomi HyperOS subscreen, SubScreenGestureHome (bottom ~84px) and
+        // SubScreenGestureBack (right ~62px) sit above the app window and hijack taps.
+        // Reserve their physical touch strips so rear buttons never sit under them.
+        val isXiaomiRear = Build.MANUFACTURER.equals("Xiaomi", ignoreCase = true) &&
+            widthPx > heightPx && heightPx <= 720
+        val gestureBottomPx = if (isXiaomiRear) 88 else 0
+        val gestureRightPx = if (isXiaomiRear) 64 else 0
+
         val payload = JSONObject()
             .put("widthPx", widthPx)
             .put("heightPx", heightPx)
@@ -551,12 +562,70 @@ class MainActivity : ComponentActivity() {
             .put("cutoutTopPx", cutoutTop)
             .put("cutoutRightPx", cutoutRight)
             .put("cutoutBottomPx", cutoutBottom)
+            .put("gestureBottomPx", gestureBottomPx)
+            .put("gestureRightPx", gestureRightPx)
             .toString()
 
         emitJs(
             "(function(){window.__axonkeyRearPhysicalMetrics=$payload;" +
                 "window.dispatchEvent(new Event('axonkey-rear-metrics'));})();"
         )
+    }
+
+    /**
+     * Disables Xiaomi HyperOS `MiuiSubscreenDoubleTapGesture` (double-tap rear display to sleep)
+     * for this Activity window by setting `WindowManager.LayoutParams.miuiFlags |= 0x100`
+     * (`MIUI_FLAG_DISABLE_SUBSCREEN_DOUBLE_TAP`). Uses a self-verifying Parcel round-trip so no
+     * hidden-API reflection is needed and non-Xiaomi devices cleanly no-op.
+     */
+    private fun applyMiuiDisableSubscreenDoubleTapFlag() {
+        val attrs = window.attributes ?: return
+        val parcel = Parcel.obtain()
+        try {
+            // Verify HyperOS LayoutParams parcel prefix first using sentinel values:
+            // [0]=width [4]=height [8]=x [12]=y [16]=type [20]=flags
+            // [24]=extraFlags [28]=miuiFlags [32]=miuiAlwaysDisplayInCutout
+            // [36]=privateFlags [40]=softInputMode
+            val probe = WindowManager.LayoutParams().apply {
+                flags = 0x5A1B2C3D
+                softInputMode = 0x4E5F6071
+            }
+            probe.writeToParcel(parcel, 0)
+            val probeSize = parcel.dataSize()
+            if (probeSize < 48) return
+            parcel.setDataPosition(20)
+            val probeFlags = parcel.readInt()
+            parcel.setDataPosition(40)
+            val probeSoftInput = parcel.readInt()
+            if (probeFlags != 0x5A1B2C3D || probeSoftInput != 0x4E5F6071) return
+
+            parcel.setDataSize(0)
+            parcel.setDataPosition(0)
+            attrs.writeToParcel(parcel, 0)
+            val origSize = parcel.dataSize()
+            if (origSize < 48) return
+            parcel.setDataPosition(20)
+            val actualFlags = parcel.readInt()
+            parcel.setDataPosition(40)
+            val actualSoftInput = parcel.readInt()
+            if (actualFlags != attrs.flags || actualSoftInput != attrs.softInputMode) return
+
+            parcel.setDataPosition(28)
+            val currentMiuiFlags = parcel.readInt()
+            val nextMiuiFlags = currentMiuiFlags or MIUI_FLAG_DISABLE_SUBSCREEN_DOUBLE_TAP
+            if (nextMiuiFlags == currentMiuiFlags) return
+
+            parcel.setDataPosition(28)
+            parcel.writeInt(nextMiuiFlags)
+            parcel.setDataSize(origSize)
+            parcel.setDataPosition(0)
+            val updated = WindowManager.LayoutParams.CREATOR.createFromParcel(parcel)
+            window.attributes = updated
+        } catch (_: Exception) {
+            // Non-Xiaomi or changed ROM layout: safely ignore.
+        } finally {
+            parcel.recycle()
+        }
     }
 
     private fun resolveRequestedOrientation(mode: String): Int {
@@ -1238,6 +1307,10 @@ class MainActivity : ComponentActivity() {
                 prefs.edit().putString("hosts", "[]").apply()
             }
         }
+    }
+
+    companion object {
+        private const val MIUI_FLAG_DISABLE_SUBSCREEN_DOUBLE_TAP = 0x100
     }
 }
 

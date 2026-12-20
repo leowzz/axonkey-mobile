@@ -98,48 +98,59 @@ function setupConnectedRearMock() {
 
 describe('RearVoiceDeck', () => {
   it('switches into compact rear voice deck on display mode change and fires voice, delete, and send', () => {
-    const mocks = setupConnectedRearMock()
+    vi.useFakeTimers()
+    try {
+      const mocks = setupConnectedRearMock()
 
-    expect(screen.queryByTestId('rear-voice-deck')).toBeNull()
+      expect(screen.queryByTestId('rear-voice-deck')).toBeNull()
 
-    act(() => {
-      window.__axonkeyNativeOnDisplayModeChanged?.(true, 1)
-    })
+      act(() => {
+        window.__axonkeyNativeOnDisplayModeChanged?.(true, 1)
+      })
 
-    expect(screen.getByTestId('rear-voice-deck')).toBeTruthy()
+      expect(screen.getByTestId('rear-voice-deck')).toBeTruthy()
 
-    // Toggle voice start & stop with single full-width button
-    const voiceBtn = screen.getByTestId('rear-voice-btn')
-    fireEvent.pointerDown(voiceBtn, { pointerId: 1, clientY: 100 })
-    fireEvent.pointerUp(voiceBtn, { pointerId: 1, clientY: 100 })
-    expect(mocks.startVoiceStream).toHaveBeenCalledTimes(1)
-    expect(screen.queryByTestId('rear-voice-cancel-btn')).toBeNull()
+      // Toggle voice start & stop with single full-width button
+      const voiceBtn = screen.getByTestId('rear-voice-btn')
+      fireEvent.pointerDown(voiceBtn, { pointerId: 1, clientY: 100 })
+      fireEvent.pointerUp(voiceBtn, { pointerId: 1, clientY: 100 })
+      expect(mocks.startVoiceStream).toHaveBeenCalledTimes(1)
+      expect(screen.queryByTestId('rear-voice-cancel-btn')).toBeNull()
 
-    fireEvent.pointerDown(voiceBtn, { pointerId: 2, clientY: 100 })
-    expect(mocks.stopVoiceStream).toHaveBeenCalledTimes(1)
+      fireEvent.pointerDown(voiceBtn, { pointerId: 2, clientY: 100 })
+      expect(mocks.stopVoiceStream).toHaveBeenCalledTimes(1)
 
-    // Delete button sends remote.back tap
-    const deleteBtn = screen.getByTestId('rear-delete-btn')
-    fireEvent.pointerDown(deleteBtn, { pointerId: 5 })
-    fireEvent.pointerUp(deleteBtn, { pointerId: 5 })
+      mocks.sendControlFrame.mockClear()
 
-    // Send button sends remote.ok tap
-    const sendBtn = screen.getByTestId('rear-send-btn')
-    fireEvent.pointerDown(sendBtn, { pointerId: 6 })
-    fireEvent.pointerUp(sendBtn, { pointerId: 6 })
+      // Immediate Delete & Send right after Stop are deferred past desktop voice drain window
+      const deleteBtn = screen.getByTestId('rear-delete-btn')
+      fireEvent.pointerDown(deleteBtn, { pointerId: 5 })
+      fireEvent.pointerUp(deleteBtn, { pointerId: 5 })
 
-    const sentFrames = mocks.sendControlFrame.mock.calls.map(([raw]) => JSON.parse(raw))
-    expect(sentFrames.some((f) => f.type === 'tile.activate' && f.tileId === 'remote.back' && f.gesture === 'tap')).toBe(true)
-    expect(sentFrames.some((f) => f.type === 'tile.activate' && f.tileId === 'remote.ok' && f.gesture === 'tap')).toBe(true)
+      const sendBtn = screen.getByTestId('rear-send-btn')
+      fireEvent.pointerDown(sendBtn, { pointerId: 6 })
+      fireEvent.pointerUp(sendBtn, { pointerId: 6 })
 
-    // Back-to-main button invokes native display switch on pointerDown
-    fireEvent.pointerDown(screen.getByTestId('rear-back-to-main-btn'), { pointerId: 7 })
-    expect(mocks.moveToMainDisplay).toHaveBeenCalledTimes(1)
+      expect(mocks.sendControlFrame).not.toHaveBeenCalled()
+      act(() => {
+        vi.advanceTimersByTime(300)
+      })
 
-    // Returning to main display restores normal workspace
-    act(() => {
-      window.__axonkeyNativeOnDisplayModeChanged?.(false, 0)
-    })
-    expect(screen.queryByTestId('rear-voice-deck')).toBeNull()
+      const sentFrames = mocks.sendControlFrame.mock.calls.map(([raw]) => JSON.parse(raw))
+      expect(sentFrames.some((f) => f.type === 'tile.activate' && f.tileId === 'remote.back' && f.gesture === 'tap')).toBe(true)
+      expect(sentFrames.some((f) => f.type === 'tile.activate' && f.tileId === 'remote.ok' && f.gesture === 'tap')).toBe(true)
+
+      // Back-to-main button invokes native display switch on pointerDown
+      fireEvent.pointerDown(screen.getByTestId('rear-back-to-main-btn'), { pointerId: 7 })
+      expect(mocks.moveToMainDisplay).toHaveBeenCalledTimes(1)
+
+      // Returning to main display restores normal workspace
+      act(() => {
+        window.__axonkeyNativeOnDisplayModeChanged?.(false, 0)
+      })
+      expect(screen.queryByTestId('rear-voice-deck')).toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

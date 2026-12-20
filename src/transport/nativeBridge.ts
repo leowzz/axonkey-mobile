@@ -158,6 +158,8 @@ export interface RearPhysicalMetrics {
   cutoutTopPx: number
   cutoutRightPx: number
   cutoutBottomPx: number
+  gestureBottomPx?: number
+  gestureRightPx?: number
 }
 
 declare global {

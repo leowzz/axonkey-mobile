@@ -15,6 +15,9 @@ const CANCEL_SLIDE_PX = 28
 const HYBRID_TAP_LOCK_MAX_MS = 220
 const DELETE_REPEAT_DELAY_MS = 420
 const DELETE_REPEAT_INTERVAL_MS = 95
+// Desktop host holds the voice modifier (e.g. Alt) for up to ~200ms while draining tail PCM
+// after `voice.end`. Deferring Delete/Send just past that window prevents Alt+Backspace/Alt+Enter.
+const POST_VOICE_RELEASE_GUARD_MS = 260
 
 const REAR_DELETE_TILE_ID = 'remote.back'
 const REAR_SEND_TILE_ID = 'remote.ok'
@@ -47,10 +50,12 @@ function computeRearBoxStyle(): React.CSSProperties {
   // Exact CSS size matching the physical rear display using WebView's actual raster scale.
   const boxW = Math.floor((metrics.widthPx / scale) * 10) / 10
   const boxH = Math.floor((metrics.heightPx / scale) * 10) / 10
+  const rightSafePx = Math.max(metrics.cutoutRightPx, metrics.gestureRightPx ?? 0)
+  const bottomSafePx = Math.max(metrics.cutoutBottomPx, metrics.gestureBottomPx ?? 0)
   const padLeft = Math.max(8, Math.ceil(metrics.cutoutLeftPx / scale) + 6)
-  const padTop = Math.max(8, Math.ceil(metrics.cutoutTopPx / scale) + 6)
-  const padRight = Math.max(10, Math.ceil(metrics.cutoutRightPx / scale) + 8)
-  const padBottom = Math.max(10, Math.ceil(metrics.cutoutBottomPx / scale) + 8)
+  const padTop = Math.max(6, Math.ceil(metrics.cutoutTopPx / scale) + 6)
+  const padRight = Math.max(10, Math.ceil(rightSafePx / scale) + 2)
+  const padBottom = Math.max(10, Math.ceil(bottomSafePx / scale) + 2)
 
   return {
     width: `${boxW}px`,
@@ -122,6 +127,15 @@ export function RearVoiceDeck() {
 
   const deleteRepeatTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const deleteRepeatIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null)
+  const lastVoiceStoppedAtRef = useRef<number | null>(null)
+  const deferredTileTimersRef = useRef<Set<ReturnType<typeof setTimeout>>>(new Set())
+
+  const clearDeferredTileTimers = () => {
+    for (const timer of deferredTileTimersRef.current) {
+      clearTimeout(timer)
+    }
+    deferredTileTimersRef.current.clear()
+  }
 
   const stopDeleteRepeat = () => {
     if (deleteRepeatTimeoutRef.current) {
@@ -138,6 +152,7 @@ export function RearVoiceDeck() {
   useEffect(() => {
     if (!connected) {
       stopDeleteRepeat()
+      clearDeferredTileTimers()
       if (gestureRef.current.pointerId !== null) {
         gestureRef.current.pointerId = null
         gestureRef.current.canceling = false
@@ -146,7 +161,13 @@ export function RearVoiceDeck() {
     }
   }, [connected])
 
-  useEffect(() => () => stopDeleteRepeat(), [])
+  useEffect(
+    () => () => {
+      stopDeleteRepeat()
+      clearDeferredTileTimers()
+    },
+    [],
+  )
 
   useEffect(() => {
     if (!recording || isNativeShell()) return
@@ -172,18 +193,44 @@ export function RearVoiceDeck() {
     discoverAndReconnect(1200)
   }
 
+  const stopVoiceWithReleaseGuard = (cancel: boolean) => {
+    lastVoiceStoppedAtRef.current = performance.now()
+    finishVoiceCapture(cancel)
+  }
+
+  const dispatchTileTapNow = (tileId: string): boolean => {
+    const reqId = getClient().sendTileActivate(tileId, 'tap')
+    if (reqId) {
+      registerPendingTileRequest(reqId, tileId)
+      return true
+    }
+    triggerHaptic('error')
+    return false
+  }
+
   const fireTileTap = (tileId: string, hapticKind: 'tap' | 'confirm') => {
     if (!connected) {
       triggerReconnect()
       return false
     }
-    const reqId = getClient().sendTileActivate(tileId, 'tap')
-    if (reqId) {
-      registerPendingTileRequest(reqId, tileId)
+    const lastStopped = lastVoiceStoppedAtRef.current
+    const sinceVoiceStop = lastStopped !== null ? performance.now() - lastStopped : Infinity
+    if (sinceVoiceStop >= 0 && sinceVoiceStop < POST_VOICE_RELEASE_GUARD_MS) {
+      const delayMs = Math.ceil(POST_VOICE_RELEASE_GUARD_MS - sinceVoiceStop)
+      triggerControlFeedback(hapticKind)
+      const timer = setTimeout(() => {
+        deferredTileTimersRef.current.delete(timer)
+        if (useMobileStore.getState().phase === 'active') {
+          dispatchTileTapNow(tileId)
+        }
+      }, delayMs)
+      deferredTileTimersRef.current.add(timer)
+      return true
+    }
+    if (dispatchTileTapNow(tileId)) {
       triggerControlFeedback(hapticKind)
       return true
     }
-    triggerHaptic('error')
     return false
   }
 
@@ -198,7 +245,7 @@ export function RearVoiceDeck() {
       gestureRef.current.pointerId = null
       gestureRef.current.canceling = false
       setCanceling(false)
-      finishVoiceCapture(false)
+      stopVoiceWithReleaseGuard(false)
       return
     }
 
@@ -242,7 +289,7 @@ export function RearVoiceDeck() {
     if (curState !== 'holding') return
 
     if (g.canceling) {
-      finishVoiceCapture(true)
+      stopVoiceWithReleaseGuard(true)
       return
     }
 
@@ -252,7 +299,7 @@ export function RearVoiceDeck() {
       return
     }
 
-    finishVoiceCapture(false)
+    stopVoiceWithReleaseGuard(false)
   }
 
   const handleVoicePointerCancel = (e: React.PointerEvent<HTMLButtonElement>) => {
@@ -261,7 +308,7 @@ export function RearVoiceDeck() {
     gestureRef.current.canceling = false
     setCanceling(false)
     if (useMobileStore.getState().voiceSessionState === 'holding') {
-      finishVoiceCapture(true)
+      stopVoiceWithReleaseGuard(true)
     }
   }
 

@@ -91,9 +91,10 @@ class RearDisplayController(
         if (activity.taskId >= 0) {
             RearFlipRuntime.mainActivityTaskId = activity.taskId
         }
-        if (displayChanged) {
+        if (displayChanged && !RearFlipRuntime.isTransferring()) {
+            // Only suppress automatic bounce-back when an external tool (e.g. REAREye) moved us.
             RearFlipRuntime.suppressedPostureCode = if (isRear) 1 else 2
-            RearFlipRuntime.cooldownUntilMs = SystemClock.elapsedRealtime() + 1600L
+            RearFlipRuntime.cooldownUntilMs = SystemClock.elapsedRealtime() + 1200L
         }
         if (forceNotify || displayChanged) {
             onDisplayModeChanged(isRear, displayId)

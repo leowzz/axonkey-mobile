@@ -241,7 +241,7 @@ class RearFlipService : Service(), SensorEventListener {
         sensorRegistered = sensorManager?.registerListener(
             this,
             sensor,
-            SensorManager.SENSOR_DELAY_NORMAL,
+            SENSOR_SAMPLING_PERIOD_US,
             SENSOR_BATCH_LATENCY_US,
         ) == true
     }
@@ -249,6 +249,9 @@ class RearFlipService : Service(), SensorEventListener {
     private fun unregisterGravityListener() {
         if (!sensorRegistered) return
         sensorRegistered = false
+        candidatePosture = FlipPosture.NEUTRAL
+        candidateSinceMs = 0L
+        lastStablePosture = FlipPosture.NEUTRAL
         runCatching { sensorManager?.unregisterListener(this) }
     }
 
@@ -269,7 +272,7 @@ class RearFlipService : Service(), SensorEventListener {
                 filteredZ = values[2]
                 filterInitialized = true
             } else {
-                val alpha = 0.8f
+                val alpha = 0.72f
                 filteredX = alpha * filteredX + (1f - alpha) * values[0]
                 filteredY = alpha * filteredY + (1f - alpha) * values[1]
                 filteredZ = alpha * filteredZ + (1f - alpha) * values[2]
@@ -292,23 +295,31 @@ class RearFlipService : Service(), SensorEventListener {
             RearFlipRuntime.suppressedPostureCode = 0
         }
 
-        val now = SystemClock.elapsedRealtime()
+        // Use hardware sensor timestamp so FIFO-batched events keep their real sample spacing.
+        val wallNow = SystemClock.elapsedRealtime()
+        val sampleMs = if (event.timestamp > 0L) event.timestamp / 1_000_000L else wallNow
         if (posture == FlipPosture.NEUTRAL) {
             candidatePosture = FlipPosture.NEUTRAL
             candidateSinceMs = 0L
             return
         }
+
+        val onRearActive = RearFlipRuntime.isMainActivityOnRear && RearFlipRuntime.isMainActivityResumed
+        if (posture == FlipPosture.FACE_UP && !onRearActive) {
+            // Immediately arm the next face-down transition once face-up is observed on main screen.
+            lastStablePosture = FlipPosture.FACE_UP
+        }
+
         if (posture != candidatePosture) {
             candidatePosture = posture
-            candidateSinceMs = now
+            candidateSinceMs = sampleMs
             return
         }
 
-        val holdMs = now - candidateSinceMs
-        if (now < RearFlipRuntime.cooldownUntilMs) return
+        val holdMs = (sampleMs - candidateSinceMs).coerceAtLeast(0L)
+        if (wallNow < RearFlipRuntime.cooldownUntilMs) return
         if (posture.code == RearFlipRuntime.suppressedPostureCode) return
 
-        val onRearActive = RearFlipRuntime.isMainActivityOnRear && RearFlipRuntime.isMainActivityResumed
         if (posture == FlipPosture.FACE_DOWN) {
             if (holdMs < FLIP_TO_REAR_HOLD_MS) return
             if (RearFlipRuntime.qrScannerOpen) return
@@ -451,12 +462,29 @@ class RearFlipService : Service(), SensorEventListener {
         rearId: Int,
         wasInForegroundOnMain: Boolean,
     ): ShellResult {
+        // Fast path: when MainActivity is already alive in this process, move in a single su call
+        // without paying for an extra `am stack list` subprocess first.
+        val knownTaskId = RearFlipRuntime.mainActivityTaskId
+        if (knownTaskId >= 0) {
+            val fastCmd = if (RearFlipRuntime.isMainActivityOnRear) {
+                // Already on display 1 behind SubScreenLauncher: quick bounce brings it to top.
+                "input -d $rearId keyevent 224 && sleep 0.06 && " +
+                    "cmd activity display move-stack $knownTaskId 0 && " +
+                    "cmd activity display move-stack $knownTaskId $rearId"
+            } else {
+                "input -d $rearId keyevent 224 && sleep 0.06 && " +
+                    "cmd activity display move-stack $knownTaskId $rearId"
+            }
+            val fastRes = runRootShell(fastCmd)
+            if (fastRes.ok) return ShellResult(true)
+        }
+
         var task = findOwnTask(pkg)
         if (task == null) {
             // Cold-start MainActivity first so WindowManager creates a RootTask we can move.
             val startRes = runRootShell("am start -n $pkg/com.axonkey.mobile.MainActivity")
             if (!startRes.ok) return startRes
-            SystemClock.sleep(320L)
+            SystemClock.sleep(260L)
             task = findOwnTask(pkg)
         }
         val taskId = task?.taskId ?: RearFlipRuntime.mainActivityTaskId
@@ -464,7 +492,7 @@ class RearFlipService : Service(), SensorEventListener {
             return ShellResult(false, error = "未找到 Axonkey 任务，请先打开一次应用")
         }
 
-        val wakePrefix = "input -d $rearId keyevent 224 && sleep 0.14 && "
+        val wakePrefix = "input -d $rearId keyevent 224 && sleep 0.08 && "
         val moveCmd = when {
             task != null && task.displayId == rearId && task.visible -> {
                 "input -d $rearId keyevent 224"
@@ -483,10 +511,8 @@ class RearFlipService : Service(), SensorEventListener {
         val res = runRootShell(moveCmd)
         if (!res.ok) return res
 
-        // If we had to cold-start from background, restore the previous main screen if needed
-        // (moving our task off display 0 already reveals the underlying main-screen app!).
         if (!wasInForegroundOnMain) {
-            // Nothing extra needed on display 0: moving our task out naturally exposes the user's app.
+            // Moving our task off display 0 naturally exposes the user's main-screen app.
         }
         return ShellResult(true)
     }
@@ -587,14 +613,15 @@ class RearFlipService : Service(), SensorEventListener {
         private const val INVALID_DISPLAY_ID = -1
         private const val PREFERRED_REAR_DISPLAY_ID = 1
 
-        private const val FLIP_Z_THRESHOLD_MS2 = 7.8f
-        private const val MAX_TILT_AXIS_MS2 = 4.8f
-        private const val FLIP_TO_REAR_HOLD_MS = 450L
-        private const val FLIP_TO_MAIN_HOLD_MS = 450L
-        private const val AUTO_FLIP_COOLDOWN_MS = 1600L
-        private const val TRANSFER_GRACE_MS = 1500L
-        private const val SENSOR_BATCH_LATENCY_US = 450_000
-        private const val SLEEP_SENSOR_GRACE_MS = 1200L
+        private const val FLIP_Z_THRESHOLD_MS2 = 6.5f
+        private const val MAX_TILT_AXIS_MS2 = 7.4f
+        private const val FLIP_TO_REAR_HOLD_MS = 220L
+        private const val FLIP_TO_MAIN_HOLD_MS = 260L
+        private const val AUTO_FLIP_COOLDOWN_MS = 850L
+        private const val TRANSFER_GRACE_MS = 1200L
+        private const val SENSOR_SAMPLING_PERIOD_US = 100_000
+        private const val SENSOR_BATCH_LATENCY_US = 200_000
+        private const val SLEEP_SENSOR_GRACE_MS = 2500L
 
         private val DISPLAY_ID_REGEX = Regex("displayId=(\\d+)")
         private val TASK_ID_REGEX = Regex("taskId=(\\d+):")
