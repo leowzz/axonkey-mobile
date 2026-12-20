@@ -151,6 +151,7 @@ declare global {
     __axonkeyNativeOnQrScanned?: (raw: string) => void
     __axonkeyNativeOnLifecycle?: (state: 'paused' | 'resumed') => void
     __axonkeyNativeOnVoiceLevel?: (level: number) => void
+    __axonkeyNativeOnVoiceAborted?: (reason: string) => void
     __axonkeyNativeOnGyroState?: (state: string) => void
     __axonkeyNativeOnHostsDiscovered?: (jsonArray: string) => void
     __axonkeyNativeOnBack?: () => void

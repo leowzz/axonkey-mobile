@@ -73,6 +73,7 @@ export interface SessionListener {
     message?: string,
   ) => void
   onVersionNotice?: (notice: VersionCompatibilityNotice | null) => void
+  onVoiceAborted?: (reason: string) => void
   onError?: (message: string) => void
 }
 
@@ -558,6 +559,14 @@ export class MobileSessionClient {
     this.abortActiveVoiceIfNeeded(reason)
   }
 
+  handleNativeVoiceAborted(reason = 'capture_abort'): void {
+    if (this.activeVoiceStreamId === null) return
+    this.activeVoiceStreamId = null
+    this.activeVoiceUsesNative = false
+    this.activeVoiceUsesLegacy = false
+    this.listener.onVoiceAborted?.(reason)
+  }
+
   private abortActiveVoiceIfNeeded(reason: string): void {
     if (this.activeVoiceStreamId === null) {
       stopNativeAudioCapture()
@@ -728,12 +737,23 @@ export class MobileSessionClient {
       }
       case 'server.tick': {
         if (msg.sessionId !== this.sessionId || msg.inputEpoch !== this.inputEpoch) return
+        const prevGeneration = this.inputGeneration
         this.leaseId = msg.leaseId
         if (msg.inputGeneration !== undefined) {
           this.inputGeneration = msg.inputGeneration
         }
         this.leaseExpiresAtMs = this.now() + msg.leaseTtlMs
         this.syncNativeAuth()
+        if (
+          this.activeVoiceStreamId !== null &&
+          msg.inputGeneration !== undefined &&
+          msg.inputGeneration !== prevGeneration
+        ) {
+          this.activeVoiceStreamId = null
+          this.activeVoiceUsesNative = false
+          this.activeVoiceUsesLegacy = false
+          this.listener.onVoiceAborted?.('generation_changed')
+        }
         this.sendRaw({
           type: 'client.alive',
           sessionId: this.sessionId,
@@ -742,11 +762,22 @@ export class MobileSessionClient {
         break
       }
       case 'deck.snapshot': {
+        const prevGeneration = this.inputGeneration
         this.inputEpoch = msg.inputEpoch
         if (msg.inputGeneration !== undefined) {
           this.inputGeneration = msg.inputGeneration
         }
         this.syncNativeAuth()
+        if (
+          this.activeVoiceStreamId !== null &&
+          msg.inputGeneration !== undefined &&
+          msg.inputGeneration !== prevGeneration
+        ) {
+          this.activeVoiceStreamId = null
+          this.activeVoiceUsesNative = false
+          this.activeVoiceUsesLegacy = false
+          this.listener.onVoiceAborted?.('generation_changed')
+        }
         this.listener.onDeckUpdate?.(msg.deckSnapshot, msg.deckRevision)
         break
       }

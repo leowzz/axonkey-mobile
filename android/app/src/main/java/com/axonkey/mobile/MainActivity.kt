@@ -150,6 +150,10 @@ class MainActivity : ComponentActivity() {
             onVoiceLevel = { level ->
                 val formatted = String.format(Locale.US, "%.4f", level.coerceIn(0.0, 1.0))
                 emitJs("window.__axonkeyNativeOnVoiceLevel && window.__axonkeyNativeOnVoiceLevel($formatted);")
+            },
+            onVoiceAborted = { reason ->
+                val quoted = JSONObject.quote(reason)
+                emitJs("window.__axonkeyNativeOnVoiceAborted && window.__axonkeyNativeOnVoiceAborted($quoted);")
             }
         )
 

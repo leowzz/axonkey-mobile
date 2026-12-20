@@ -443,6 +443,12 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
           }
           set({ versionCompatNotice: notice, pairingOpen: false })
         },
+        onVoiceAborted: () => {
+          setVoiceRecordingActive(false)
+          if (get().voiceSessionState !== 'idle' || get().voiceLevel !== 0) {
+            set({ voiceLevel: 0, voiceSessionState: 'idle' })
+          }
+        },
         onError: (message) => {
           scheduleErrorToast(message)
         },
@@ -650,6 +656,14 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
         window.__axonkeyNativeOnVoiceLevel = (level) => {
           const clamped = Number.isFinite(level) ? Math.min(1, Math.max(0, level)) : 0
           set({ voiceLevel: clamped })
+        }
+
+        window.__axonkeyNativeOnVoiceAborted = (reason) => {
+          client.handleNativeVoiceAborted(reason || 'capture_abort')
+          setVoiceRecordingActive(false)
+          if (get().voiceSessionState !== 'idle' || get().voiceLevel !== 0) {
+            set({ voiceLevel: 0, voiceSessionState: 'idle' })
+          }
         }
 
         window.__axonkeyNativeOnGyroState = (state) => {
