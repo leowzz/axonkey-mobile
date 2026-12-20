@@ -150,9 +150,20 @@ export interface AxonkeyAndroidBridge {
   setFlipToRearEnabled?(enabled: boolean): void
 }
 
+export interface RearPhysicalMetrics {
+  widthPx: number
+  heightPx: number
+  renderScale?: number
+  cutoutLeftPx: number
+  cutoutTopPx: number
+  cutoutRightPx: number
+  cutoutBottomPx: number
+}
+
 declare global {
   interface Window {
     AxonkeyNative?: AxonkeyAndroidBridge
+    __axonkeyRearPhysicalMetrics?: RearPhysicalMetrics | null
     __axonkeyNativeOnOpen?: () => void
     __axonkeyNativeOnMessage?: (text: string) => void
     __axonkeyNativeOnClose?: (code: number, reason: string) => void

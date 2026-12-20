@@ -118,10 +118,16 @@ class RearDisplayController(
     fun syncCurrentDisplay(forceNotify: Boolean = false) {
         val displayId = currentDisplayId()
         val isRear = displayId != Display.DEFAULT_DISPLAY
-        val changed = forceNotify || displayId != lastKnownDisplayId || isRear != lastKnownRearState
+        val displayChanged = displayId != lastKnownDisplayId || isRear != lastKnownRearState
         lastKnownDisplayId = displayId
         lastKnownRearState = isRear
-        if (changed) {
+        if (displayChanged) {
+            // Suppress auto-flipping back if moved externally (e.g. REAREye tile)
+            // while the phone is still held in the opposite orientation.
+            suppressedPosture = if (isRear) FlipPosture.FACE_UP else FlipPosture.FACE_DOWN
+            cooldownUntilMs = SystemClock.elapsedRealtime() + AUTO_FLIP_COOLDOWN_MS
+        }
+        if (forceNotify || displayChanged) {
             onDisplayModeChanged(isRear, displayId)
         }
     }
@@ -226,8 +232,15 @@ class RearDisplayController(
     private data class ShellResult(val ok: Boolean, val error: String? = null)
 
     private fun runRootMoveCommand(taskId: Int, targetDisplayId: Int): ShellResult {
-        val cmd =
-            "cmd activity display move-stack $taskId $targetDisplayId && input -d $targetDisplayId keyevent 224"
+        // Wake the target display first (if sleeping) before moving the stack so
+        // HyperOS SubScreenLauncher does not reclaim focus after the move.
+        val targetDisplay = displayManager?.getDisplay(targetDisplayId)
+        val needsWake = targetDisplay == null || targetDisplay.state != Display.STATE_ON
+        val cmd = if (needsWake) {
+            "input -d $targetDisplayId keyevent 224 && sleep 0.15 && cmd activity display move-stack $taskId $targetDisplayId"
+        } else {
+            "cmd activity display move-stack $taskId $targetDisplayId"
+        }
         return try {
             val proc = ProcessBuilder("su", "-c", cmd)
                 .redirectErrorStream(true)

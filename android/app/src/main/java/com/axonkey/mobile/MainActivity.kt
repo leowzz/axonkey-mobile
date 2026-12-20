@@ -81,6 +81,7 @@ class MainActivity : ComponentActivity() {
     private var heldVolDown: Boolean = false
     private var preferredMainOrientationMode: String = "portrait"
     private var preferredMainKeepScreenOn: Boolean = false
+    private var webViewCreatedDensity: Float = 1f
     @Volatile
     private var qrScannerOpen: Boolean = false
     @Volatile
@@ -249,6 +250,7 @@ class MainActivity : ComponentActivity() {
             .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(this))
             .build()
 
+        webViewCreatedDensity = resources.displayMetrics.density.coerceAtLeast(1f)
         webView = WebView(this).apply {
             importantForAccessibility = android.view.View.IMPORTANT_FOR_ACCESSIBILITY_YES
             settings.javaScriptEnabled = true
@@ -270,6 +272,7 @@ class MainActivity : ComponentActivity() {
                     if (::rearDisplayController.isInitialized) {
                         val isRear = rearDisplayController.isOnRearDisplay()
                         val displayId = rearDisplayController.currentDisplayId()
+                        dispatchRearDisplayMetricsToWeb(isRear)
                         emitJs("window.__axonkeyNativeOnDisplayModeChanged && window.__axonkeyNativeOnDisplayModeChanged($isRear, $displayId);")
                     }
                 }
@@ -291,6 +294,12 @@ class MainActivity : ComponentActivity() {
         }
 
         setContentView(webView)
+        webView.addOnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
+            val sizeChanged = (right - left) != (oldRight - oldLeft) || (bottom - top) != (oldBottom - oldTop)
+            if (sizeChanged && ::rearDisplayController.isInitialized && rearDisplayController.isOnRearDisplay()) {
+                dispatchRearDisplayMetricsToWeb(true)
+            }
+        }
         ViewCompat.setOnApplyWindowInsetsListener(webView) { _, windowInsets ->
             dispatchSafeInsetsToWeb(windowInsets)
             windowInsets
@@ -445,6 +454,10 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun applyDisplayModeWindowConfig(isRear: Boolean) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            setShowWhenLocked(isRear)
+            setTurnScreenOn(isRear)
+        }
         if (isRear) {
             requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
             window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -457,14 +470,80 @@ class MainActivity : ComponentActivity() {
             }
         }
         applyOrientationSystemBars(resources.configuration)
+        dispatchRearDisplayMetricsToWeb(isRear)
         if (::webView.isInitialized) {
             webView.post {
                 if (!isDestroyed) {
                     applyOrientationSystemBars(resources.configuration)
+                    dispatchRearDisplayMetricsToWeb(isRear)
                     ViewCompat.requestApplyInsets(webView)
+                    webView.requestLayout()
                 }
             }
         }
+    }
+
+    private fun dispatchRearDisplayMetricsToWeb(isRear: Boolean) {
+        if (!isRear) {
+            emitJs(
+                "(function(){var r=document.documentElement.style;" +
+                    "r.removeProperty('--ak-rear-w-px');r.removeProperty('--ak-rear-h-px');" +
+                    "r.removeProperty('--ak-rear-cutout-left-px');r.removeProperty('--ak-rear-cutout-top-px');" +
+                    "r.removeProperty('--ak-rear-cutout-right-px');r.removeProperty('--ak-rear-cutout-bottom-px');" +
+                    "window.__axonkeyRearPhysicalMetrics=null;" +
+                    "window.dispatchEvent(new Event('axonkey-rear-metrics'));" +
+                    "})();"
+            )
+            return
+        }
+
+        val currentDisplay = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            runCatching { display }.getOrNull()
+        } else {
+            @Suppress("DEPRECATION")
+            runCatching { windowManager.defaultDisplay }.getOrNull()
+        }
+        val mode = currentDisplay?.mode
+        val viewW = if (::webView.isInitialized && webView.width > 0) webView.width else 0
+        val viewH = if (::webView.isInitialized && webView.height > 0) webView.height else 0
+        val widthPx = viewW.takeIf { it > 0 }
+            ?: (mode?.physicalWidth ?: 0).takeIf { it > 0 }
+            ?: resources.displayMetrics.widthPixels.coerceAtLeast(1)
+        val heightPx = viewH.takeIf { it > 0 }
+            ?: (mode?.physicalHeight ?: 0).takeIf { it > 0 }
+            ?: resources.displayMetrics.heightPixels.coerceAtLeast(1)
+        val currentDensity = resources.displayMetrics.density.coerceAtLeast(1f)
+        // Chromium WebView retains its creation-display raster density when reparented across
+        // different-DPI displays without recreating the Activity.
+        val renderScale = maxOf(webViewCreatedDensity, currentDensity)
+        var cutoutLeft = 0
+        var cutoutTop = 0
+        var cutoutRight = 0
+        var cutoutBottom = 0
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val cutout = runCatching { currentDisplay?.cutout }.getOrNull()
+            if (cutout != null) {
+                cutoutLeft = cutout.safeInsetLeft
+                cutoutTop = cutout.safeInsetTop
+                cutoutRight = cutout.safeInsetRight
+                cutoutBottom = cutout.safeInsetBottom
+            }
+        }
+
+        val payload = JSONObject()
+            .put("widthPx", widthPx)
+            .put("heightPx", heightPx)
+            .put("renderScale", renderScale.toDouble())
+            .put("cutoutLeftPx", cutoutLeft)
+            .put("cutoutTopPx", cutoutTop)
+            .put("cutoutRightPx", cutoutRight)
+            .put("cutoutBottomPx", cutoutBottom)
+            .toString()
+
+        emitJs(
+            "(function(){window.__axonkeyRearPhysicalMetrics=$payload;" +
+                "window.dispatchEvent(new Event('axonkey-rear-metrics'));})();"
+        )
     }
 
     private fun resolveRequestedOrientation(mode: String): Int {
@@ -493,32 +572,29 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun dispatchSafeInsetsToWeb(windowInsets: WindowInsetsCompat) {
+        val isRear = ::rearDisplayController.isInitialized && rearDisplayController.isOnRearDisplay()
+        if (isRear) {
+            // On the rear display, ignore stale primary-screen status/nav bar insets and
+            // deliver exact physical display + cutout metrics instead.
+            dispatchRearDisplayMetricsToWeb(true)
+            val script =
+                "(function(){var r=document.documentElement.style;" +
+                    "r.setProperty('--ak-inset-top','0px');" +
+                    "r.setProperty('--ak-inset-right','0px');" +
+                    "r.setProperty('--ak-inset-bottom','0px');" +
+                    "r.setProperty('--ak-inset-left','0px');})();"
+            latestInsetsJs = script
+            emitJs(script)
+            return
+        }
+
         val density = resources.displayMetrics.density.coerceAtLeast(1f)
         val mask = WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
         val vis = windowInsets.getInsets(mask)
-        var topPx = vis.top
-        var rightPx = vis.right
-        var bottomPx = vis.bottom
-        var leftPx = vis.left
-
-        val isRear = ::rearDisplayController.isInitialized && rearDisplayController.isOnRearDisplay()
-        if (isRear && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val cutout = runCatching {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) display?.cutout
-                else @Suppress("DEPRECATION") windowManager.defaultDisplay?.cutout
-            }.getOrNull()
-            if (cutout != null) {
-                topPx = maxOf(topPx, cutout.safeInsetTop)
-                rightPx = maxOf(rightPx, cutout.safeInsetRight)
-                bottomPx = maxOf(bottomPx, cutout.safeInsetBottom)
-                leftPx = maxOf(leftPx, cutout.safeInsetLeft)
-            }
-        }
-
-        val topCss = String.format(Locale.US, "%.1fpx", topPx / density)
-        val rightCss = String.format(Locale.US, "%.1fpx", rightPx / density)
-        val bottomCss = String.format(Locale.US, "%.1fpx", bottomPx / density)
-        val leftCss = String.format(Locale.US, "%.1fpx", leftPx / density)
+        val topCss = String.format(Locale.US, "%.1fpx", vis.top / density)
+        val rightCss = String.format(Locale.US, "%.1fpx", vis.right / density)
+        val bottomCss = String.format(Locale.US, "%.1fpx", vis.bottom / density)
+        val leftCss = String.format(Locale.US, "%.1fpx", vis.left / density)
         val script = buildString {
             append("(function(){var r=document.documentElement.style;")
             append("r.setProperty('--ak-inset-top','$topCss');")

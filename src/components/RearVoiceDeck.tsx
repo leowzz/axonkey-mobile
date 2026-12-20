@@ -7,6 +7,7 @@ import {
   requestMoveToMainDisplay,
   triggerControlFeedback,
   triggerHaptic,
+  type RearPhysicalMetrics,
 } from '../transport/nativeBridge'
 
 const WAVE_WEIGHTS = [0.35, 0.65, 0.92, 1.0, 0.92, 0.65, 0.35]
@@ -17,6 +18,49 @@ const DELETE_REPEAT_INTERVAL_MS = 95
 
 const REAR_DELETE_TILE_ID = 'remote.back'
 const REAR_SEND_TILE_ID = 'remote.ok'
+
+function computeRearBoxStyle(): React.CSSProperties {
+  if (typeof window === 'undefined') {
+    return {
+      width: '100%',
+      height: '100%',
+      padding: '10px 12px 12px 12px',
+    }
+  }
+  const metrics: RearPhysicalMetrics | null = window.__axonkeyRearPhysicalMetrics ?? null
+  const dpr = Math.max(1, window.devicePixelRatio || 1)
+  const scale =
+    metrics?.renderScale && Number.isFinite(metrics.renderScale) && metrics.renderScale > 0.5
+      ? Math.max(dpr, metrics.renderScale)
+      : dpr
+  if (!metrics || metrics.widthPx <= 0 || metrics.heightPx <= 0) {
+    return {
+      width: '100%',
+      height: '100%',
+      paddingTop: 'max(var(--ak-inset-top, 0px), 10px)',
+      paddingRight: 'max(var(--ak-inset-right, 0px), 12px)',
+      paddingBottom: 'max(var(--ak-inset-bottom, 0px), 12px)',
+      paddingLeft: 'max(var(--ak-inset-left, 0px), 12px)',
+    }
+  }
+
+  // Exact CSS size matching the physical rear display using WebView's actual raster scale.
+  const boxW = Math.floor((metrics.widthPx / scale) * 10) / 10
+  const boxH = Math.floor((metrics.heightPx / scale) * 10) / 10
+  const padLeft = Math.max(8, Math.ceil(metrics.cutoutLeftPx / scale) + 6)
+  const padTop = Math.max(8, Math.ceil(metrics.cutoutTopPx / scale) + 6)
+  const padRight = Math.max(10, Math.ceil(metrics.cutoutRightPx / scale) + 8)
+  const padBottom = Math.max(10, Math.ceil(metrics.cutoutBottomPx / scale) + 8)
+
+  return {
+    width: `${boxW}px`,
+    height: `${boxH}px`,
+    paddingTop: `${padTop}px`,
+    paddingRight: `${padRight}px`,
+    paddingBottom: `${padBottom}px`,
+    paddingLeft: `${padLeft}px`,
+  }
+}
 
 /**
  * Compact, high-contrast OLED voice deck tailored for Xiaomi 17 Pro rear display
@@ -51,6 +95,18 @@ export function RearVoiceDeck() {
   const [simLevel, setSimLevel] = useState(0.32)
   const [deletePressed, setDeletePressed] = useState(false)
   const [sendPressed, setSendPressed] = useState(false)
+  const [boxStyle, setBoxStyle] = useState<React.CSSProperties>(() => computeRearBoxStyle())
+
+  useEffect(() => {
+    const syncBox = () => setBoxStyle(computeRearBoxStyle())
+    syncBox()
+    window.addEventListener('axonkey-rear-metrics', syncBox)
+    window.addEventListener('resize', syncBox)
+    return () => {
+      window.removeEventListener('axonkey-rear-metrics', syncBox)
+      window.removeEventListener('resize', syncBox)
+    }
+  }, [])
 
   const gestureRef = useRef<{
     pointerId: number | null
@@ -250,188 +306,185 @@ export function RearVoiceDeck() {
         : '未连接 · 点重连'
 
   return (
-    <main
-      data-testid="rear-voice-deck"
-      aria-label="Axonkey 背屏语音控制面板"
-      className="h-full w-full bg-black text-[#f5f5f7] flex flex-col select-none overflow-hidden"
-      style={{
-        paddingTop: 'max(var(--ak-inset-top, 0px), 10px)',
-        paddingRight: 'max(var(--ak-inset-right, 0px), 12px)',
-        paddingBottom: 'max(var(--ak-inset-bottom, 0px), 12px)',
-        paddingLeft: 'max(var(--ak-inset-left, 0px), 12px)',
-      }}
-    >
-      {/* Compact status strip */}
-      <header className="shrink-0 h-6 flex items-center justify-between gap-1.5 mb-2">
-        <button
-          type="button"
-          onClick={() => {
-            if (errorToast) {
-              clearError()
-            } else if (!connected) {
-              triggerReconnect()
-            }
-          }}
-          aria-label={connected ? `已连接到 ${hostName || '电脑'}` : '点击重连电脑'}
-          className="min-w-0 flex items-center gap-1.5 text-left"
-        >
-          <span
-            aria-hidden="true"
-            className={clsx(
-              'w-2 h-2 rounded-full shrink-0',
-              errorToast
-                ? 'bg-rose-500'
-                : connected
-                  ? 'bg-[#30d158]'
-                  : connecting
-                    ? 'bg-amber-400 animate-pulse'
-                    : 'bg-rose-500',
-            )}
-          />
-          <span
-            className={clsx(
-              'text-[11px] font-medium truncate',
-              errorToast ? 'text-rose-400' : 'text-[#a1a1a6]',
-            )}
-          >
-            {statusText}
-          </span>
-        </button>
-
-        <button
-          type="button"
-          data-testid="rear-back-to-main-btn"
-          aria-label="切回主屏"
-          onClick={() => {
-            triggerHaptic('tap')
-            requestMoveToMainDisplay()
-          }}
-          className="w-6 h-6 rounded-full bg-white/[0.1] text-[#d1d1d6] inline-flex items-center justify-center shrink-0 active:scale-90 transition-transform"
-        >
-          <Smartphone className="w-3.5 h-3.5" aria-hidden="true" />
-        </button>
-      </header>
-
-      {/* Primary oversized Voice Speak / Stop button */}
-      <div className="flex-[1.35] min-h-0 flex items-stretch gap-2 mb-2">
-        <button
-          type="button"
-          data-testid="rear-voice-btn"
-          aria-pressed={recording}
-          aria-label={
-            !connected
-              ? '未连接，点击重连'
-              : canceling
-                ? '松开取消语音'
-                : isLocked
-                  ? '停止语音'
-                  : recording
-                    ? '松开停止语音'
-                    : idleVoiceText
-          }
-          onPointerDown={handleVoicePointerDown}
-          onPointerMove={handleVoicePointerMove}
-          onPointerUp={handleVoicePointerUp}
-          onPointerCancel={handleVoicePointerCancel}
-          className={clsx(
-            'relative flex-1 min-w-0 rounded-[22px] border flex flex-col items-center justify-center gap-1.5 px-3 touch-none transition-transform active:scale-[0.98]',
-            !connected
-              ? 'bg-[#141416] border-white/[0.1] text-[#8e8e93]'
-              : canceling
-                ? 'bg-rose-600 border-rose-400 text-white'
-                : recording
-                  ? 'bg-[#f5f5f7] border-white text-[#111113]'
-                  : 'bg-[#1c1c20] border-white/[0.16] text-[#f5f5f7]',
-          )}
-        >
-          {recording && !canceling ? (
-            <>
-              <div className="flex items-center gap-2">
-                <Square className="w-4 h-4 fill-current shrink-0" aria-hidden="true" />
-                <div className="flex items-center gap-[3px] h-5" aria-hidden="true">
-                  {WAVE_WEIGHTS.map((w, i) => {
-                    const heightPct = Math.round(Math.min(1, Math.max(0.24, effectiveLevel * w * 1.45)) * 100)
-                    return (
-                      <span
-                        key={i}
-                        className="w-[3px] rounded-full bg-current transition-[height] duration-75"
-                        style={{ height: `${heightPct}%` }}
-                      />
-                    )
-                  })}
-                </div>
-              </div>
-              <span className="text-[13px] font-bold tracking-tight">
-                {isLocked ? '点击停止' : '松开停止'}
-              </span>
-            </>
-          ) : (
-            <>
-              <Mic className="w-6 h-6 shrink-0" aria-hidden="true" />
-              <span className="text-[13px] font-semibold tracking-tight">
-                {!connected ? '未连接' : canceling ? '松开取消' : idleVoiceText}
-              </span>
-            </>
-          )}
-        </button>
-
-        {connected && isLocked && (
+    <div className="h-full w-full bg-black overflow-hidden">
+      <main
+        data-testid="rear-voice-deck"
+        aria-label="Axonkey 背屏语音控制面板"
+        className="box-border bg-black text-[#f5f5f7] flex flex-col select-none overflow-hidden"
+        style={boxStyle}
+      >
+        {/* Compact status strip */}
+        <header className="shrink-0 h-5 flex items-center justify-between gap-1.5 mb-1.5">
           <button
             type="button"
-            data-testid="rear-voice-cancel-btn"
-            aria-label="取消语音"
-            onClick={handleCancelLockedVoice}
-            className="w-11 rounded-[20px] bg-rose-500/20 border border-rose-400/50 text-rose-300 inline-flex items-center justify-center shrink-0 active:scale-95 transition-transform"
+            onClick={() => {
+              if (errorToast) {
+                clearError()
+              } else if (!connected) {
+                triggerReconnect()
+              }
+            }}
+            aria-label={connected ? `已连接到 ${hostName || '电脑'}` : '点击重连电脑'}
+            className="min-w-0 flex items-center gap-1.5 text-left"
           >
-            <X className="w-5 h-5" aria-hidden="true" />
+            <span
+              aria-hidden="true"
+              className={clsx(
+                'w-1.5 h-1.5 rounded-full shrink-0',
+                errorToast
+                  ? 'bg-rose-500'
+                  : connected
+                    ? 'bg-[#30d158]'
+                    : connecting
+                      ? 'bg-amber-400 animate-pulse'
+                      : 'bg-rose-500',
+              )}
+            />
+            <span
+              className={clsx(
+                'text-[10px] font-medium truncate leading-none',
+                errorToast ? 'text-rose-400' : 'text-[#a1a1a6]',
+              )}
+            >
+              {statusText}
+            </span>
           </button>
-        )}
-      </div>
 
-      {/* Bottom oversized Delete & Send buttons */}
-      <div className="flex-1 min-h-0 grid grid-cols-2 gap-2">
-        <button
-          type="button"
-          data-testid="rear-delete-btn"
-          aria-label="删除"
-          onPointerDown={handleDeletePointerDown}
-          onPointerUp={stopDeleteRepeat}
-          onPointerCancel={stopDeleteRepeat}
-          onLostPointerCapture={stopDeleteRepeat}
-          className={clsx(
-            'rounded-[20px] border flex items-center justify-center gap-1.5 touch-none transition-transform',
-            !connected
-              ? 'bg-[#141416] border-white/[0.08] text-[#636366]'
-              : deletePressed
-                ? 'bg-[#3a3a40] border-white/30 text-white scale-[0.96]'
-                : 'bg-[#1c1c20] border-white/[0.14] text-[#f5f5f7]',
-          )}
-        >
-          <Delete className="w-4 h-4 shrink-0" aria-hidden="true" />
-          <span className="text-[13px] font-semibold">删除</span>
-        </button>
+          <button
+            type="button"
+            data-testid="rear-back-to-main-btn"
+            aria-label="切回主屏"
+            onClick={() => {
+              triggerHaptic('tap')
+              requestMoveToMainDisplay()
+            }}
+            className="w-5 h-5 rounded-full bg-white/[0.12] text-[#d1d1d6] inline-flex items-center justify-center shrink-0 active:scale-90 transition-transform"
+          >
+            <Smartphone className="w-3 h-3" aria-hidden="true" />
+          </button>
+        </header>
 
-        <button
-          type="button"
-          data-testid="rear-send-btn"
-          aria-label="发送"
-          onPointerDown={handleSendPointerDown}
-          onPointerUp={() => setSendPressed(false)}
-          onPointerCancel={() => setSendPressed(false)}
-          onLostPointerCapture={() => setSendPressed(false)}
-          className={clsx(
-            'rounded-[20px] border flex items-center justify-center gap-1.5 touch-none transition-transform',
-            !connected
-              ? 'bg-[#141416] border-white/[0.08] text-[#636366]'
-              : sendPressed
-                ? 'bg-[#28b84c] border-[#30d158] text-[#051a0a] scale-[0.96]'
-                : 'bg-[#30d158] border-[#4ae06e] text-[#051a0a]',
+        {/* Primary oversized Voice Speak / Stop button */}
+        <div className="flex-[1.35] min-h-0 flex items-stretch gap-1.5 mb-1.5">
+          <button
+            type="button"
+            data-testid="rear-voice-btn"
+            aria-pressed={recording}
+            aria-label={
+              !connected
+                ? '未连接，点击重连'
+                : canceling
+                  ? '松开取消语音'
+                  : isLocked
+                    ? '停止语音'
+                    : recording
+                      ? '松开停止语音'
+                      : idleVoiceText
+            }
+            onPointerDown={handleVoicePointerDown}
+            onPointerMove={handleVoicePointerMove}
+            onPointerUp={handleVoicePointerUp}
+            onPointerCancel={handleVoicePointerCancel}
+            className={clsx(
+              'relative flex-1 min-w-0 rounded-[18px] border flex flex-col items-center justify-center gap-1 px-2 touch-none transition-transform active:scale-[0.98]',
+              !connected
+                ? 'bg-[#141416] border-white/[0.12] text-[#8e8e93]'
+                : canceling
+                  ? 'bg-rose-600 border-rose-400 text-white'
+                  : recording
+                    ? 'bg-[#f5f5f7] border-white text-[#111113]'
+                    : 'bg-[#1c1c20] border-white/[0.18] text-[#f5f5f7]',
+            )}
+          >
+            {recording && !canceling ? (
+              <>
+                <div className="flex items-center gap-1.5">
+                  <Square className="w-3.5 h-3.5 fill-current shrink-0" aria-hidden="true" />
+                  <div className="flex items-center gap-[2.5px] h-4" aria-hidden="true">
+                    {WAVE_WEIGHTS.map((w, i) => {
+                      const heightPct = Math.round(Math.min(1, Math.max(0.24, effectiveLevel * w * 1.45)) * 100)
+                      return (
+                        <span
+                          key={i}
+                          className="w-[2.5px] rounded-full bg-current transition-[height] duration-75"
+                          style={{ height: `${heightPct}%` }}
+                        />
+                      )
+                    })}
+                  </div>
+                </div>
+                <span className="text-[12px] font-bold tracking-tight leading-none">
+                  {isLocked ? '点击停止' : '松开停止'}
+                </span>
+              </>
+            ) : (
+              <>
+                <Mic className="w-5 h-5 shrink-0" aria-hidden="true" />
+                <span className="text-[12px] font-semibold tracking-tight leading-none">
+                  {!connected ? '未连接' : canceling ? '松开取消' : idleVoiceText}
+                </span>
+              </>
+            )}
+          </button>
+
+          {connected && isLocked && (
+            <button
+              type="button"
+              data-testid="rear-voice-cancel-btn"
+              aria-label="取消语音"
+              onClick={handleCancelLockedVoice}
+              className="w-9 rounded-[16px] bg-rose-500/20 border border-rose-400/50 text-rose-300 inline-flex items-center justify-center shrink-0 active:scale-95 transition-transform"
+            >
+              <X className="w-4 h-4" aria-hidden="true" />
+            </button>
           )}
-        >
-          <CornerDownLeft className="w-4 h-4 shrink-0" aria-hidden="true" />
-          <span className="text-[13px] font-bold">发送</span>
-        </button>
-      </div>
-    </main>
+        </div>
+
+        {/* Bottom oversized Delete & Send buttons */}
+        <div className="flex-1 min-h-0 grid grid-cols-2 gap-1.5">
+          <button
+            type="button"
+            data-testid="rear-delete-btn"
+            aria-label="删除"
+            onPointerDown={handleDeletePointerDown}
+            onPointerUp={stopDeleteRepeat}
+            onPointerCancel={stopDeleteRepeat}
+            onLostPointerCapture={stopDeleteRepeat}
+            className={clsx(
+              'rounded-[16px] border flex items-center justify-center gap-1 touch-none transition-transform',
+              !connected
+                ? 'bg-[#141416] border-white/[0.1] text-[#636366]'
+                : deletePressed
+                  ? 'bg-[#3a3a40] border-white/30 text-white scale-[0.96]'
+                  : 'bg-[#1c1c20] border-white/[0.16] text-[#f5f5f7]',
+            )}
+          >
+            <Delete className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+            <span className="text-[12px] font-semibold leading-none">删除</span>
+          </button>
+
+          <button
+            type="button"
+            data-testid="rear-send-btn"
+            aria-label="发送"
+            onPointerDown={handleSendPointerDown}
+            onPointerUp={() => setSendPressed(false)}
+            onPointerCancel={() => setSendPressed(false)}
+            onLostPointerCapture={() => setSendPressed(false)}
+            className={clsx(
+              'rounded-[16px] border flex items-center justify-center gap-1 touch-none transition-transform',
+              !connected
+                ? 'bg-[#141416] border-white/[0.1] text-[#636366]'
+                : sendPressed
+                  ? 'bg-[#28b84c] border-[#30d158] text-[#051a0a] scale-[0.96]'
+                  : 'bg-[#30d158] border-[#4ae06e] text-[#051a0a]',
+            )}
+          >
+            <CornerDownLeft className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+            <span className="text-[12px] font-bold leading-none">发送</span>
+          </button>
+        </div>
+      </main>
+    </div>
   )
 }
