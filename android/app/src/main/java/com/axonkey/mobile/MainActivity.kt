@@ -7,6 +7,7 @@ import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
 import android.graphics.Color
+import android.graphics.Matrix
 import android.hardware.display.DisplayManager
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
@@ -24,6 +25,7 @@ import android.os.VibratorManager
 import android.provider.Settings
 import android.util.Base64
 import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.Surface
 import android.view.WindowManager
 import android.webkit.JavascriptInterface
@@ -286,7 +288,31 @@ class MainActivity : ComponentActivity() {
             .build()
 
         webViewCreatedDensity = resources.displayMetrics.density.coerceAtLeast(1f)
-        webView = WebView(this).apply {
+        webView = object : WebView(this) {
+            private val touchScaleMatrix = Matrix()
+
+            override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+                // Chromium WebView keeps its creation-display raster density (e.g. 3.25x on 520dpi)
+                // when moved to a lower-DPI rear display (e.g. 2.8125x on 450dpi), while its touch
+                // hit-tester divides raw pointer coords by the current display density. Scale touch
+                // coordinates by (currentDensity / createdDensity) so touch hits match painted pixels 1:1.
+                val isRear =
+                    ::rearDisplayController.isInitialized && rearDisplayController.isOnRearDisplay()
+                val curDensity = resources.displayMetrics.density.coerceAtLeast(1f)
+                if (isRear && webViewCreatedDensity > curDensity + 0.01f) {
+                    val ratio = curDensity / webViewCreatedDensity
+                    val scaled = MotionEvent.obtain(ev)
+                    return try {
+                        touchScaleMatrix.setScale(ratio, ratio)
+                        scaled.transform(touchScaleMatrix)
+                        super.dispatchTouchEvent(scaled)
+                    } finally {
+                        scaled.recycle()
+                    }
+                }
+                return super.dispatchTouchEvent(ev)
+            }
+        }.apply {
             importantForAccessibility = android.view.View.IMPORTANT_FOR_ACCESSIBILITY_YES
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
@@ -580,13 +606,12 @@ class MainActivity : ComponentActivity() {
             }
         }
 
-        // On Xiaomi HyperOS subscreen, SubScreenGestureHome (bottom ~84px) and
-        // SubScreenGestureBack (right ~62px) sit above the app window and hijack taps.
-        // Reserve their physical touch strips so rear buttons never sit under them.
+        // Keep modest safe margins on Xiaomi HyperOS subscreen so buttons stay clear of edge
+        // swipe strips without creating oversized dead black zones around Delete / Send.
         val isXiaomiRear = Build.MANUFACTURER.equals("Xiaomi", ignoreCase = true) &&
             widthPx > heightPx && heightPx <= 720
-        val gestureBottomPx = if (isXiaomiRear) 88 else 0
-        val gestureRightPx = if (isXiaomiRear) 64 else 0
+        val gestureBottomPx = if (isXiaomiRear) 56 else 0
+        val gestureRightPx = if (isXiaomiRear) 38 else 0
 
         val payload = JSONObject()
             .put("widthPx", widthPx)

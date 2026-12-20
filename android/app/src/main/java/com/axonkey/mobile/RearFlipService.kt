@@ -542,8 +542,9 @@ class RearFlipService : Service(), SensorEventListener {
     private fun dismissRearToSubScreenLauncher(): ShellResult {
         val restoreComponent = suspendedMainComponent
         suspendedMainComponent = null
+        val rearId = findRearDisplayId().takeIf { it != INVALID_DISPLAY_ID } ?: PREFERRED_REAR_DISPLAY_ID
         val dismissRear =
-            "am start --display 1 -n com.xiaomi.subscreencenter/com.xiaomi.subscreencenter.SubScreenLauncher >/dev/null 2>&1"
+            "am start --display $rearId -n com.xiaomi.subscreencenter/com.xiaomi.subscreencenter.SubScreenLauncher >/dev/null 2>&1"
         val cmd = if (restoreComponent != null) {
             "$dismissRear; " +
                 "(am start --display 0 -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -f 0x10200000 -n $restoreComponent >/dev/null 2>&1 || " +
