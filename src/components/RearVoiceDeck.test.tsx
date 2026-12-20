@@ -153,4 +153,26 @@ describe('RearVoiceDeck', () => {
       vi.useRealTimers()
     }
   })
+
+  it('suppresses the fixed rear box if the viewport already resized to portrait main screen', () => {
+    const origW = window.innerWidth
+    const origH = window.innerHeight
+    try {
+      setupConnectedRearMock()
+      act(() => {
+        window.__axonkeyNativeOnDisplayModeChanged?.(true, 1)
+      })
+      expect(screen.getByTestId('rear-voice-deck')).toBeTruthy()
+
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: 375 })
+      Object.defineProperty(window, 'innerHeight', { configurable: true, value: 817 })
+      act(() => {
+        window.dispatchEvent(new Event('resize'))
+      })
+      expect(screen.queryByTestId('rear-voice-deck')).toBeNull()
+    } finally {
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: origW })
+      Object.defineProperty(window, 'innerHeight', { configurable: true, value: origH })
+    }
+  })
 })

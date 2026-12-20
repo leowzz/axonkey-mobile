@@ -22,6 +22,15 @@ const POST_VOICE_RELEASE_GUARD_MS = 260
 const REAR_DELETE_TILE_ID = 'remote.back'
 const REAR_SEND_TILE_ID = 'remote.ok'
 
+function isPortraitMainViewport(): boolean {
+  if (typeof window === 'undefined') return false
+  return (
+    window.innerWidth > 0 &&
+    window.innerHeight > 0 &&
+    window.innerHeight > window.innerWidth * 1.15
+  )
+}
+
 function computeRearBoxStyle(): React.CSSProperties {
   if (typeof window === 'undefined') {
     return {
@@ -101,9 +110,13 @@ export function RearVoiceDeck() {
   const [deletePressed, setDeletePressed] = useState(false)
   const [sendPressed, setSendPressed] = useState(false)
   const [boxStyle, setBoxStyle] = useState<React.CSSProperties>(() => computeRearBoxStyle())
+  const [suppressForPortraitMain, setSuppressForPortraitMain] = useState(isPortraitMainViewport)
 
   useEffect(() => {
-    const syncBox = () => setBoxStyle(computeRearBoxStyle())
+    const syncBox = () => {
+      setSuppressForPortraitMain(isPortraitMainViewport())
+      setBoxStyle(computeRearBoxStyle())
+    }
     syncBox()
     window.addEventListener('axonkey-rear-metrics', syncBox)
     window.addEventListener('resize', syncBox)
@@ -344,6 +357,10 @@ export function RearVoiceDeck() {
       : connecting
         ? '重连中…'
         : '未连接 · 点重连'
+
+  if (suppressForPortraitMain) {
+    return <div className="h-full w-full bg-[#141518]" />
+  }
 
   return (
     <div className="h-full w-full bg-black overflow-hidden">

@@ -91,7 +91,13 @@ class MainActivity : ComponentActivity() {
     private var preferredMainOrientationMode: String = "portrait"
     private var preferredMainKeepScreenOn: Boolean = false
     private var webViewCreatedDensity: Float = 1f
+    private var wasOnRearDisplay: Boolean = false
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val revealWebViewAfterTransitionRunnable = Runnable {
+        if (!isDestroyed && ::webView.isInitialized) {
+            webView.alpha = 1f
+        }
+    }
     private var rearAudioFocusHeld: Boolean = false
     private var rearAudioFocusRequest: AudioFocusRequest? = null
     private var rearFocusEnteredAtMs: Long = 0L
@@ -230,9 +236,9 @@ class MainActivity : ComponentActivity() {
                 runOnUiThread {
                     if (!isDestroyed) {
                         applyDisplayModeWindowConfig(isRear)
+                        emitJs("window.__axonkeyNativeOnDisplayModeChanged && window.__axonkeyNativeOnDisplayModeChanged($isRear, $displayId);")
                     }
                 }
-                emitJs("window.__axonkeyNativeOnDisplayModeChanged && window.__axonkeyNativeOnDisplayModeChanged($isRear, $displayId);")
             },
             onMoveFeedback = { ok, _, errorMessage ->
                 if (ok) {
@@ -244,6 +250,15 @@ class MainActivity : ComponentActivity() {
                 }
             }
         )
+        RearFlipRuntime.onPreparingMoveToMain = {
+            runOnUiThread {
+                if (!isDestroyed && ::webView.isInitialized) {
+                    maskWebViewForMainTransition(180L)
+                    dispatchRearDisplayMetricsToWeb(false)
+                    emitJs("window.__axonkeyNativeOnDisplayModeChanged && window.__axonkeyNativeOnDisplayModeChanged(false, 0);")
+                }
+            }
+        }
 
         appUpdateInstaller = AppUpdateInstaller(
             context = this,
@@ -525,16 +540,38 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun maskWebViewForMainTransition(revealDelayMs: Long) {
+        if (!::webView.isInitialized) return
+        mainHandler.removeCallbacks(revealWebViewAfterTransitionRunnable)
+        webView.alpha = 0f
+        mainHandler.postDelayed(revealWebViewAfterTransitionRunnable, revealDelayMs)
+    }
+
     private fun applyDisplayModeWindowConfig(isRear: Boolean) {
+        val leavingRearToMain = wasOnRearDisplay && !isRear
+        wasOnRearDisplay = isRear
+
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
             setShowWhenLocked(isRear)
             setTurnScreenOn(isRear)
         }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            // Prevent WindowManager from caching a 904x572 rear-display TaskSnapshot that would
+            // flash as a small rear window when the task returns to display 0.
+            setRecentsScreenshotEnabled(!isRear)
+        }
         if (isRear) {
+            mainHandler.removeCallbacks(revealWebViewAfterTransitionRunnable)
+            if (::webView.isInitialized) {
+                webView.alpha = 1f
+            }
             requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
             window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             window.attributes = window.attributes.apply { preferredRefreshRate = 60f }
         } else {
+            if (leavingRearToMain) {
+                maskWebViewForMainTransition(110L)
+            }
             requestedOrientation = resolveRequestedOrientation(preferredMainOrientationMode)
             window.attributes = window.attributes.apply { preferredRefreshRate = 0f }
             if (preferredMainKeepScreenOn) {
@@ -845,6 +882,8 @@ class MainActivity : ComponentActivity() {
     override fun onDestroy() {
         syncRearAudioFocus(false)
         mainHandler.removeCallbacks(reassertRearAudioFocusRunnable)
+        mainHandler.removeCallbacks(revealWebViewAfterTransitionRunnable)
+        RearFlipRuntime.onPreparingMoveToMain = null
         displayManager?.unregisterDisplayListener(displayListener)
         displayManager = null
         if (::rearDisplayController.isInitialized) {

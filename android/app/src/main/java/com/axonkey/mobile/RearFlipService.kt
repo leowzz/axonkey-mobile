@@ -56,6 +56,9 @@ object RearFlipRuntime {
     @Volatile
     var onDisplayTransitionDone: ((ok: Boolean, toRear: Boolean, error: String?) -> Unit)? = null
 
+    @Volatile
+    var onPreparingMoveToMain: (() -> Unit)? = null
+
     fun markTransferring(durationMs: Long = 1400L) {
         transferringUntilMs = SystemClock.elapsedRealtime() + durationMs
     }
@@ -106,6 +109,12 @@ class RearFlipService : Service(), SensorEventListener {
 
     @Volatile
     private var suspendedMainComponent: String? = null
+
+    @Volatile
+    private var cachedFocusTaskTxCode: Int? = null
+
+    @Volatile
+    private var focusTaskTxProbed = false
 
     private var screenReceiverRegistered = false
 
@@ -405,6 +414,9 @@ class RearFlipService : Service(), SensorEventListener {
 
         val pkg = packageName
         val dismissRearOnly = !forceMoveToMain && enteredRearFromBackground
+        if (!dismissRearOnly) {
+            RearFlipRuntime.onPreparingMoveToMain?.invoke()
+        }
 
         shellExecutor.execute {
             val result = if (dismissRearOnly) {
@@ -491,10 +503,13 @@ class RearFlipService : Service(), SensorEventListener {
         wasInForegroundOnMain: Boolean,
     ): ShellResult {
         var snapshot = inspectStacks(pkg)
+        val originalTopMain = snapshot.topMainComponent
         var task = snapshot.ownTask
         if (task == null) {
             // Cold-start MainActivity first so WindowManager creates a RootTask we can move.
-            val startRes = runRootShell("am start -n $pkg/com.axonkey.mobile.MainActivity")
+            val startRes = runRootShell(
+                "am start --activity-no-animation -n $pkg/com.axonkey.mobile.MainActivity"
+            )
             if (!startRes.ok) return startRes
             SystemClock.sleep(260L)
             snapshot = inspectStacks(pkg)
@@ -508,7 +523,7 @@ class RearFlipService : Service(), SensorEventListener {
         // Pause any foreground main-screen media app (e.g. short-video players that ignore
         // AudioFocus while resumed) by briefly sending display 0 to Home, and remember its
         // component so flipping back face-up restores the user right where they left off.
-        val componentToSuspend = if (!wasInForegroundOnMain) snapshot.topMainComponent else null
+        val componentToSuspend = if (!wasInForegroundOnMain) originalTopMain else null
         suspendedMainComponent = componentToSuspend
         val pauseMainPrefix = if (componentToSuspend != null) {
             "am start --display 0 -a android.intent.action.MAIN -c android.intent.category.HOME >/dev/null 2>&1; "
@@ -517,26 +532,114 @@ class RearFlipService : Service(), SensorEventListener {
         }
 
         val wakePrefix = "${pauseMainPrefix}input -d $rearId keyevent 224 && sleep 0.06 && "
-        val moveCmd = when {
-            task != null && task.displayId == rearId && task.visible -> {
-                "${pauseMainPrefix}input -d $rearId keyevent 224"
+        if (task != null && task.displayId == rearId && task.visible) {
+            val res = runRootShell("${pauseMainPrefix}input -d $rearId keyevent 224")
+            if (!res.ok) {
+                suspendedMainComponent = null
+                return res
             }
-            task != null && task.displayId == rearId -> {
-                // HyperOS blocks am start --display 1 over SubScreenLauncher, whereas a quick
-                // 0 -> rear move-stack brings our task directly to the top of display 1.
-                "${wakePrefix}cmd activity display move-stack $taskId 0 && cmd activity display move-stack $taskId $rearId"
-            }
-            else -> {
-                "${wakePrefix}cmd activity display move-stack $taskId $rearId"
-            }
+            return ShellResult(true)
         }
 
-        val res = runRootShell(moveCmd)
+        if (task != null && task.displayId == rearId) {
+            // Prefer IActivityTaskManager.setFocusedRootTask(taskId) so a task buried behind
+            // SubScreenLauncher jumps straight to the top of display 1 without bouncing through
+            // display 0 (which would briefly flash a small 904x572 rear window on the main screen).
+            val focusTxCode = resolveSetFocusedRootTaskCode()
+            if (focusTxCode != null) {
+                val focusRes = runRootShell(
+                    "${wakePrefix}service call activity_task $focusTxCode i32 $taskId"
+                )
+                if (isServiceCallSuccess(focusRes)) {
+                    return ShellResult(true)
+                }
+                clearCachedFocusTaskTxCode()
+                val fallbackRes = runRootShell(
+                    "cmd activity display move-stack $taskId 0 && cmd activity display move-stack $taskId $rearId"
+                )
+                if (!fallbackRes.ok) {
+                    suspendedMainComponent = null
+                    return fallbackRes
+                }
+                return ShellResult(true)
+            }
+
+            val fallbackRes = runRootShell(
+                "${wakePrefix}cmd activity display move-stack $taskId 0 && cmd activity display move-stack $taskId $rearId"
+            )
+            if (!fallbackRes.ok) {
+                suspendedMainComponent = null
+                return fallbackRes
+            }
+            return ShellResult(true)
+        }
+
+        val res = runRootShell("${wakePrefix}cmd activity display move-stack $taskId $rearId")
         if (!res.ok) {
             suspendedMainComponent = null
             return res
         }
         return ShellResult(true)
+    }
+
+    private fun resolveSetFocusedRootTaskCode(): Int? {
+        if (focusTaskTxProbed) return cachedFocusTaskTxCode
+        val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val cachedFp = prefs.getString(PREF_TX_FINGERPRINT, null)
+        val cachedCode = prefs.getInt(PREF_TX_SET_FOCUSED_ROOT_TASK, -1)
+        if (cachedFp == Build.FINGERPRINT && cachedCode > 0) {
+            cachedFocusTaskTxCode = cachedCode
+            focusTaskTxProbed = true
+            return cachedCode
+        }
+
+        val apkPath = applicationInfo.sourceDir.orEmpty().replace("'", "'\\''")
+        if (apkPath.isEmpty()) {
+            focusTaskTxProbed = true
+            return null
+        }
+
+        val probeRes = runRootShell(
+            "CLASSPATH='$apkPath' app_process /system/bin com.axonkey.mobile.RearTaskFocusProbe"
+        )
+        val parsed = if (probeRes.ok) {
+            probeRes.output
+                .lineSequence()
+                .map { it.trim() }
+                .lastOrNull { it.isNotEmpty() && it.all(Char::isDigit) }
+                ?.toIntOrNull()
+                ?.takeIf { it > 0 }
+        } else {
+            null
+        }
+
+        focusTaskTxProbed = true
+        cachedFocusTaskTxCode = parsed
+        if (parsed != null) {
+            prefs.edit()
+                .putString(PREF_TX_FINGERPRINT, Build.FINGERPRINT)
+                .putInt(PREF_TX_SET_FOCUSED_ROOT_TASK, parsed)
+                .apply()
+        }
+        return parsed
+    }
+
+    private fun clearCachedFocusTaskTxCode() {
+        cachedFocusTaskTxCode = null
+        focusTaskTxProbed = true
+        getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .remove(PREF_TX_SET_FOCUSED_ROOT_TASK)
+            .apply()
+    }
+
+    private fun isServiceCallSuccess(res: ShellResult): Boolean {
+        if (!res.ok) return false
+        val out = res.output
+        if (out.contains("Exception", ignoreCase = true) || out.contains("Error", ignoreCase = true)) {
+            return false
+        }
+        return out.contains("00000000")
     }
 
     private fun dismissRearToSubScreenLauncher(): ShellResult {
@@ -640,6 +743,9 @@ class RearFlipService : Service(), SensorEventListener {
     }
 
     companion object {
+        private const val PREFS_NAME = "axonkey_rear_flip_prefs"
+        private const val PREF_TX_FINGERPRINT = "tx_fingerprint"
+        private const val PREF_TX_SET_FOCUSED_ROOT_TASK = "tx_set_focused_root_task"
         private const val CHANNEL_ID = "axonkey_rear_flip_guard"
         private const val NOTIFICATION_ID = 49671
         private const val INVALID_DISPLAY_ID = -1
