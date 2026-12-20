@@ -1,6 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useMobileStore } from './useMobileStore'
-import { saveHostProfile, type AxonkeyAndroidBridge } from '../transport/nativeBridge'
+import {
+  loadCachedDeckSnapshot,
+  saveCachedDeckSnapshot,
+  saveHostProfile,
+  type AxonkeyAndroidBridge,
+} from '../transport/nativeBridge'
+import { DEFAULT_MOBILE_DECK } from '../transport/defaultDeck'
 
 describe('useMobileStore (LAN Auto-Discovery, Live Telemetry & Contextual Edit State)', () => {
   let connectUrls: string[] = []
@@ -150,5 +156,32 @@ describe('useMobileStore (LAN Auto-Discovery, Live Telemetry & Contextual Edit S
 
     useMobileStore.getState().setLayoutEditing(false)
     expect(useMobileStore.getState().selectedEditItem).toBeNull()
+  })
+
+  it('persists and restores cached deck layout across cold init without flashing default deck', () => {
+    const customDeck = structuredClone(DEFAULT_MOBILE_DECK)
+    customDeck.pages = [
+      {
+        id: 'custom-gesture-console',
+        name: '手势触控台',
+        layout: 'remote',
+        columns: 4,
+        tiles: [],
+        zones: [{ id: 'z-voice', kind: 'voice-dock', padHeight: 'tall', tileIds: [] }],
+      },
+    ]
+    customDeck.activePageId = 'custom-gesture-console'
+
+    saveCachedDeckSnapshot(customDeck)
+    expect(loadCachedDeckSnapshot()?.activePageId).toBe('custom-gesture-console')
+
+    useMobileStore.setState({
+      phase: 'disconnected',
+      deck: structuredClone(DEFAULT_MOBILE_DECK),
+    })
+    useMobileStore.getState().init()
+
+    expect(useMobileStore.getState().deck.activePageId).toBe('custom-gesture-console')
+    expect(useMobileStore.getState().deck.pages[0]?.name).toBe('手势触控台')
   })
 })

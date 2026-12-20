@@ -38,12 +38,14 @@ import {
   applyEffectiveThemeToDocument,
   DEFAULT_LOCAL_FEEL,
   discoverNativeLanHosts,
+  loadCachedDeckSnapshot,
   loadLocalFeelPreferences,
   loadSavedHosts,
   parseDiscoveredLanHosts,
   querySystemDarkMode,
   removeHostProfile,
   resolveEffectiveTheme,
+  saveCachedDeckSnapshot,
   saveHostProfile,
   saveLocalFeelPreferences,
   setHapticsEnabled,
@@ -354,6 +356,7 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
           triggerHaptic('confirm')
         },
         onReady: (payload) => {
+          saveCachedDeckSnapshot(payload.deckSnapshot)
           set({
             hostId: payload.hostId,
             hostName: payload.hostName,
@@ -369,9 +372,11 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
           triggerHaptic('confirm')
         },
         onDeckUpdate: (snapshot, revision) => {
+          saveCachedDeckSnapshot(snapshot)
           set({ deck: snapshot, deckRevision: revision, conflictBanner: null })
         },
         onDeckConflict: (latestSnapshot, latestRevision, message) => {
+          saveCachedDeckSnapshot(latestSnapshot)
           set({
             deck: latestSnapshot,
             deckRevision: latestRevision,
@@ -465,7 +470,7 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
     hostId: null,
     connectingHostAddr: null,
     capabilities: null,
-    deck: structuredClone(DEFAULT_MOBILE_DECK),
+    deck: loadCachedDeckSnapshot() ?? structuredClone(DEFAULT_MOBILE_DECK),
     deckRevision: 1,
     context: { appId: null, appName: null, profileName: '默认配置' },
     contextRevision: 1,
@@ -504,6 +509,7 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
     init: () => {
       const feel = loadLocalFeelPreferences()
       const hosts = loadSavedHosts()
+      const cachedDeck = loadCachedDeckSnapshot()
       const resolvedTheme = resolveEffectiveTheme(feel.themeMode)
       applyEffectiveThemeToDocument(resolvedTheme)
       setNativeScreenOrientationMode(feel.screenOrientation)
@@ -515,6 +521,7 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
         pointerTab: feel.preferredPointerTab,
         airMouseFeel: feel.airMouseFeel,
         effectiveTheme: resolvedTheme,
+        ...(cachedDeck && get().phase === 'disconnected' ? { deck: cachedDeck } : {}),
       })
       const client = ensureClient()
 
@@ -850,7 +857,9 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
         set({ selectedEditItem: null })
         return
       }
-      set({ deck: { ...deck, activePageId: pageId }, selectedEditItem: null })
+      const nextDeck = { ...deck, activePageId: pageId }
+      saveCachedDeckSnapshot(nextDeck)
+      set({ deck: nextDeck, selectedEditItem: null })
       ensureClient().sendDeckUpdate(get().deckRevision, { activePageId: pageId })
     },
 
@@ -954,6 +963,13 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
           const active = selectable.find((p) => p.id === s.deck.activePageId) ?? selectable[0]
           if (active) targetPageId = active.id
         }
+        const nextActiveDeck =
+          targetPageId && targetPageId !== s.deck.activePageId
+            ? { ...s.deck, activePageId: targetPageId }
+            : null
+        if (nextActiveDeck) {
+          saveCachedDeckSnapshot(nextActiveDeck)
+        }
         set({
           layoutEditing: true,
           workspaceMode: nextMode,
@@ -963,9 +979,7 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
           gyroGuard: null,
           voiceSessionState: 'idle',
           voiceLevel: 0,
-          ...(targetPageId && targetPageId !== s.deck.activePageId
-            ? { deck: { ...s.deck, activePageId: targetPageId } }
-            : {}),
+          ...(nextActiveDeck ? { deck: nextActiveDeck } : {}),
         })
         if (targetPageId && targetPageId !== s.deck.activePageId) {
           ensureClient().sendDeckUpdate(s.deckRevision, { activePageId: targetPageId })
@@ -1071,6 +1085,7 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
           : {}),
         pages: nextPages,
       }
+      saveCachedDeckSnapshot(nextDeck)
       set({ deck: nextDeck })
       ensureClient().sendDeckUpdate(deckRevision, patch)
     },
@@ -1410,6 +1425,7 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
           ? { scrollSensitivity: patch.scrollSensitivity }
           : {}),
       }
+      saveCachedDeckSnapshot(nextDeck)
       set({ deck: nextDeck })
       ensureClient().sendDeckUpdate(deckRevision, patch)
     },
