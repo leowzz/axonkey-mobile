@@ -673,8 +673,8 @@ export function setNativeScreenOrientationMode(mode: ScreenOrientationMode): voi
 
 export function getNativeAppVersionInfo(): AppVersionInfo {
   const fallback: AppVersionInfo = {
-    versionName: '0.2.2',
-    versionCode: 4,
+    versionName: '0.2.3',
+    versionCode: 5,
     packageName: 'com.axonkey.mobile',
   }
   if (
