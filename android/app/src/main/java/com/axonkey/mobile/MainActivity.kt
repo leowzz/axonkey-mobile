@@ -472,8 +472,10 @@ class MainActivity : ComponentActivity() {
         if (isRear) {
             requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
             window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            window.attributes = window.attributes.apply { preferredRefreshRate = 60f }
         } else {
             requestedOrientation = resolveRequestedOrientation(preferredMainOrientationMode)
+            window.attributes = window.attributes.apply { preferredRefreshRate = 0f }
             if (preferredMainKeepScreenOn) {
                 window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             } else {
