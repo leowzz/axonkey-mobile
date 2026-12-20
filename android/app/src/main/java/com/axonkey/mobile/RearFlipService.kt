@@ -5,8 +5,10 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
@@ -102,6 +104,26 @@ class RearFlipService : Service(), SensorEventListener {
     @Volatile
     private var enteredRearFromBackground = false
 
+    private var screenReceiverRegistered = false
+
+    private val pauseSensorIfSleepingRunnable = Runnable {
+        if (!moveInFlight && !RearFlipRuntime.isTransferring() && !hasAnyActiveDisplay()) {
+            unregisterGravityListener()
+        }
+    }
+
+    private val displayListener = object : DisplayManager.DisplayListener {
+        override fun onDisplayAdded(displayId: Int) = syncSensorPowerState()
+        override fun onDisplayRemoved(displayId: Int) = syncSensorPowerState()
+        override fun onDisplayChanged(displayId: Int) = syncSensorPowerState()
+    }
+
+    private val screenReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            syncSensorPowerState()
+        }
+    }
+
     override fun onCreate() {
         super.onCreate()
         displayManager = getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
@@ -117,7 +139,18 @@ class RearFlipService : Service(), SensorEventListener {
 
         ensureNotificationChannel()
         startForeground(NOTIFICATION_ID, buildNotification())
-        registerGravityListener()
+        displayManager?.registerDisplayListener(displayListener, mainHandler)
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_SCREEN_OFF)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(screenReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            registerReceiver(screenReceiver, filter)
+        }
+        screenReceiverRegistered = true
+        syncSensorPowerState()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -139,7 +172,7 @@ class RearFlipService : Service(), SensorEventListener {
                     stopSelf()
                     return START_NOT_STICKY
                 }
-                registerGravityListener()
+                syncSensorPowerState()
             }
         }
         return START_STICKY
@@ -148,9 +181,39 @@ class RearFlipService : Service(), SensorEventListener {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
+        mainHandler.removeCallbacks(pauseSensorIfSleepingRunnable)
+        displayManager?.unregisterDisplayListener(displayListener)
+        if (screenReceiverRegistered) {
+            screenReceiverRegistered = false
+            runCatching { unregisterReceiver(screenReceiver) }
+        }
         unregisterGravityListener()
         shellExecutor.shutdownNow()
         super.onDestroy()
+    }
+
+    private fun hasAnyActiveDisplay(): Boolean {
+        val displays = displayManager?.displays ?: return false
+        for (display in displays) {
+            val id = display.displayId
+            if (id < 0) continue
+            if (id == Display.DEFAULT_DISPLAY || (display.flags and Display.FLAG_PRESENTATION != 0)) {
+                if (display.state == Display.STATE_ON) {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
+    private fun syncSensorPowerState() {
+        mainHandler.removeCallbacks(pauseSensorIfSleepingRunnable)
+        if (hasAnyActiveDisplay() || moveInFlight || RearFlipRuntime.isTransferring()) {
+            registerGravityListener()
+        } else {
+            // Brief grace window before pausing sensor when all displays turn off.
+            mainHandler.postDelayed(pauseSensorIfSleepingRunnable, SLEEP_SENSOR_GRACE_MS)
+        }
     }
 
     private fun hasRearDisplay(): Boolean = findRearDisplayId() != INVALID_DISPLAY_ID
@@ -175,8 +238,12 @@ class RearFlipService : Service(), SensorEventListener {
         filterInitialized = false
         candidatePosture = FlipPosture.NEUTRAL
         candidateSinceMs = 0L
-        sensorRegistered =
-            sensorManager?.registerListener(this, sensor, SensorManager.SENSOR_DELAY_NORMAL) == true
+        sensorRegistered = sensorManager?.registerListener(
+            this,
+            sensor,
+            SensorManager.SENSOR_DELAY_NORMAL,
+            SENSOR_BATCH_LATENCY_US,
+        ) == true
     }
 
     private fun unregisterGravityListener() {
@@ -522,10 +589,12 @@ class RearFlipService : Service(), SensorEventListener {
 
         private const val FLIP_Z_THRESHOLD_MS2 = 7.8f
         private const val MAX_TILT_AXIS_MS2 = 4.8f
-        private const val FLIP_TO_REAR_HOLD_MS = 500L
-        private const val FLIP_TO_MAIN_HOLD_MS = 500L
+        private const val FLIP_TO_REAR_HOLD_MS = 450L
+        private const val FLIP_TO_MAIN_HOLD_MS = 450L
         private const val AUTO_FLIP_COOLDOWN_MS = 1600L
         private const val TRANSFER_GRACE_MS = 1500L
+        private const val SENSOR_BATCH_LATENCY_US = 450_000
+        private const val SLEEP_SENSOR_GRACE_MS = 1200L
 
         private val DISPLAY_ID_REGEX = Regex("displayId=(\\d+)")
         private val TASK_ID_REGEX = Regex("taskId=(\\d+):")
