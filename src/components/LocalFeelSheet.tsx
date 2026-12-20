@@ -11,6 +11,7 @@ import {
 import {
   getDefaultPhoneName,
   getNativeAppVersionInfo,
+  requestMoveToRearDisplay,
   triggerClickSound,
   triggerHaptic,
 } from '../transport/nativeBridge'
@@ -22,6 +23,7 @@ export function LocalFeelSheet() {
   const setAboutSheetOpen = useMobileStore((s) => s.setAboutSheetOpen)
   const localFeel = useMobileStore((s) => s.localFeel)
   const effectiveTheme = useMobileStore((s) => s.effectiveTheme)
+  const hasRearDisplay = useMobileStore((s) => s.hasRearDisplay)
   const updateLocalFeel = useMobileStore((s) => s.updateLocalFeel)
   const setThemeMode = useMobileStore((s) => s.setThemeMode)
   const showHudToast = useMobileStore((s) => s.showHudToast)
@@ -267,6 +269,39 @@ export function LocalFeelSheet() {
             <span className="w-5 h-5 rounded-full bg-white shadow-xs" />
           </span>
         </button>
+
+        {hasRearDisplay && (
+          <>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={localFeel.flipToRearEnabled}
+              onClick={() => {
+                triggerHaptic('tap')
+                updateLocalFeel({ flipToRearEnabled: !localFeel.flipToRearEnabled })
+              }}
+              className="w-full h-11 px-3.5 flex items-center justify-between text-xs"
+            >
+              <span className="ak-text-1 font-medium">翻转手机自动切背屏</span>
+              <span aria-hidden="true" className={switchTrack(localFeel.flipToRearEnabled)}>
+                <span className="w-5 h-5 rounded-full bg-white shadow-xs" />
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                triggerHaptic('confirm')
+                setOpen(false)
+                requestMoveToRearDisplay()
+              }}
+              className="w-full h-11 px-3.5 flex items-center justify-between text-xs"
+            >
+              <span className="ak-text-1 font-medium">立即切换到背屏语音面板</span>
+              <ChevronRight className="w-3.5 h-3.5 ak-text-3" />
+            </button>
+          </>
+        )}
       </div>
 
       {/* Sub-Navigation: Pointer Settings & About/Updates */}

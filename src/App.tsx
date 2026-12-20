@@ -24,6 +24,7 @@ import { PageZoneRenderer } from './components/PageZoneRenderer'
 import { PairingSheet } from './components/PairingSheet'
 import { PointerHelpSheet } from './components/PointerHelpSheet'
 import { PointerSettingsSheet } from './components/PointerSettingsSheet'
+import { RearVoiceDeck } from './components/RearVoiceDeck'
 import { TileStyleSheet } from './components/TileStyleSheet'
 import { TrackpadSurface } from './components/TrackpadSurface'
 import { VersionCompatSheet } from './components/VersionCompatSheet'
@@ -95,6 +96,7 @@ export function App() {
   const pageManagerOpen = useMobileStore((s) => s.pageManagerOpen)
   const aboutSheetOpen = useMobileStore((s) => s.aboutSheetOpen)
   const versionCompatNotice = useMobileStore((s) => s.versionCompatNotice)
+  const isRearDisplay = useMobileStore((s) => s.isRearDisplay)
 
   const setWorkspaceMode = useMobileStore((s) => s.setWorkspaceMode)
   const setActivePage = useMobileStore((s) => s.setActivePage)
@@ -140,6 +142,10 @@ export function App() {
       setAddComponentOpen(false)
     }
   }, [layoutEditing])
+
+  if (isRearDisplay) {
+    return <RearVoiceDeck />
+  }
 
   const isWideViewport = viewport.width > viewport.height
   const isSplitLandscape =

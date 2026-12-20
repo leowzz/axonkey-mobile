@@ -90,6 +90,7 @@ export interface LocalFeelPreferences {
   hapticsEnabled: boolean
   soundEnabled: boolean
   keepScreenOn: boolean
+  flipToRearEnabled: boolean
   voiceTriggerMode: VoiceTriggerMode
   preferredDockMode: 'voice' | 'text'
 }
@@ -140,6 +141,13 @@ export interface AxonkeyAndroidBridge {
   checkGithubRelease?(repoSlug: string): void
   downloadAndInstallApk?(url: string, expectedSha256: string, version: string): void
   installDownloadedApk?(): boolean
+
+  // Dual-display / Xiaomi 17 Pro rear screen integration
+  hasRearDisplay?(): boolean
+  isOnRearDisplay?(): boolean
+  moveToRearDisplay?(): boolean
+  moveToMainDisplay?(): boolean
+  setFlipToRearEnabled?(enabled: boolean): void
 }
 
 declare global {
@@ -157,6 +165,7 @@ declare global {
     __axonkeyNativeOnHostsDiscovered?: (jsonArray: string) => void
     __axonkeyNativeOnBack?: () => void
     __axonkeyNativeOnSystemDarkChanged?: (isDark: boolean) => void
+    __axonkeyNativeOnDisplayModeChanged?: (isRear: boolean, displayId: number) => void
     __axonkeyNativeOnVolumeKey?: (
       key: 'up' | 'down',
       phase: 'down' | 'up' | 'repeat',
@@ -199,6 +208,7 @@ export const DEFAULT_LOCAL_FEEL: LocalFeelPreferences = {
   hapticsEnabled: true,
   soundEnabled: false,
   keepScreenOn: true,
+  flipToRearEnabled: true,
   voiceTriggerMode: 'toggle',
   preferredDockMode: 'voice',
 }
@@ -297,6 +307,10 @@ export function loadLocalFeelPreferences(): LocalFeelPreferences {
         typeof parsed.keepScreenOn === 'boolean'
           ? parsed.keepScreenOn
           : DEFAULT_LOCAL_FEEL.keepScreenOn,
+      flipToRearEnabled:
+        typeof parsed.flipToRearEnabled === 'boolean'
+          ? parsed.flipToRearEnabled
+          : DEFAULT_LOCAL_FEEL.flipToRearEnabled,
       voiceTriggerMode:
         parsed.voiceTriggerMode === 'hold' ||
         parsed.voiceTriggerMode === 'toggle' ||
@@ -958,4 +972,72 @@ export function parsePairingQr(raw: string): PairingOfferQr {
     throw new Error('无效的 Axonkey 配对二维码格式')
   }
   return parsed as PairingOfferQr
+}
+
+function isRearPreviewQueryEnabled(): boolean {
+  if (typeof window === 'undefined') return false
+  try {
+    return new URLSearchParams(window.location.search).get('rear') === '1'
+  } catch {
+    return false
+  }
+}
+
+export function hasNativeRearDisplay(): boolean {
+  if (typeof window === 'undefined') return false
+  if (typeof window.AxonkeyNative?.hasRearDisplay === 'function') {
+    try {
+      return Boolean(window.AxonkeyNative.hasRearDisplay())
+    } catch {
+      return false
+    }
+  }
+  return isRearPreviewQueryEnabled()
+}
+
+export function queryIsOnRearDisplay(): boolean {
+  if (typeof window === 'undefined') return false
+  if (typeof window.AxonkeyNative?.isOnRearDisplay === 'function') {
+    try {
+      return Boolean(window.AxonkeyNative.isOnRearDisplay())
+    } catch {
+      return false
+    }
+  }
+  return isRearPreviewQueryEnabled()
+}
+
+export function requestMoveToRearDisplay(): boolean {
+  if (typeof window === 'undefined') return false
+  if (typeof window.AxonkeyNative?.moveToRearDisplay === 'function') {
+    try {
+      return Boolean(window.AxonkeyNative.moveToRearDisplay())
+    } catch {
+      return false
+    }
+  }
+  return false
+}
+
+export function requestMoveToMainDisplay(): boolean {
+  if (typeof window === 'undefined') return false
+  if (typeof window.AxonkeyNative?.moveToMainDisplay === 'function') {
+    try {
+      return Boolean(window.AxonkeyNative.moveToMainDisplay())
+    } catch {
+      return false
+    }
+  }
+  return false
+}
+
+export function setNativeFlipToRearEnabled(enabled: boolean): void {
+  if (typeof window === 'undefined') return
+  if (typeof window.AxonkeyNative?.setFlipToRearEnabled === 'function') {
+    try {
+      window.AxonkeyNative.setFlipToRearEnabled(enabled)
+    } catch {
+      // Ignore in unsupported environments
+    }
+  }
 }

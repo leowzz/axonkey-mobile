@@ -38,10 +38,12 @@ import {
   applyEffectiveThemeToDocument,
   DEFAULT_LOCAL_FEEL,
   discoverNativeLanHosts,
+  hasNativeRearDisplay,
   loadCachedDeckSnapshot,
   loadLocalFeelPreferences,
   loadSavedHosts,
   parseDiscoveredLanHosts,
+  queryIsOnRearDisplay,
   querySystemDarkMode,
   removeHostProfile,
   resolveEffectiveTheme,
@@ -50,6 +52,7 @@ import {
   saveLocalFeelPreferences,
   setHapticsEnabled,
   setKeepScreenOn,
+  setNativeFlipToRearEnabled,
   setNativeGyroClutch,
   setNativeGyroConfig,
   setNativeScreenOrientationMode,
@@ -162,6 +165,8 @@ interface MobileStoreState {
   pointerHelpOpen: boolean
   aboutSheetOpen: boolean
   embeddedAirMouseActive: boolean
+  hasRearDisplay: boolean
+  isRearDisplay: boolean
 
   layoutEditing: boolean
   selectedEditItem: SelectedEditItem
@@ -495,6 +500,8 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
     pointerHelpOpen: false,
     aboutSheetOpen: false,
     embeddedAirMouseActive: false,
+    hasRearDisplay: hasNativeRearDisplay(),
+    isRearDisplay: queryIsOnRearDisplay(),
 
     layoutEditing: false,
     selectedEditItem: null,
@@ -519,6 +526,7 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
       const resolvedTheme = resolveEffectiveTheme(feel.themeMode)
       applyEffectiveThemeToDocument(resolvedTheme)
       setNativeScreenOrientationMode(feel.screenOrientation)
+      setNativeFlipToRearEnabled(feel.flipToRearEnabled)
       lastVolCaptureActive = null
       lastVolCaptureMode = null
       set({
@@ -527,6 +535,8 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
         pointerTab: feel.preferredPointerTab,
         airMouseFeel: feel.airMouseFeel,
         effectiveTheme: resolvedTheme,
+        hasRearDisplay: hasNativeRearDisplay(),
+        isRearDisplay: queryIsOnRearDisplay(),
         ...(cachedDeck && get().phase === 'disconnected' ? { deck: cachedDeck } : {}),
       })
       const client = ensureClient()
@@ -632,6 +642,33 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
 
         window.__axonkeyNativeOnSystemDarkChanged = (isDark) => {
           refreshSystemTheme(Boolean(isDark))
+        }
+
+        window.__axonkeyNativeOnDisplayModeChanged = (isRear) => {
+          const nextRear = Boolean(isRear)
+          set((prev) => ({
+            hasRearDisplay: prev.hasRearDisplay || nextRear || hasNativeRearDisplay(),
+            isRearDisplay: nextRear,
+            ...(nextRear
+              ? {
+                  layoutEditing: false,
+                  selectedEditItem: null,
+                  editingTileTarget: null,
+                  pairingOpen: false,
+                  feelSheetOpen: false,
+                  pointerSettingsOpen: false,
+                  pointerHelpOpen: false,
+                  pageManagerOpen: false,
+                  aboutSheetOpen: false,
+                }
+              : {}),
+          }))
+          if (nextRear) {
+            const cur = get()
+            if (cur.savedHosts.length > 0 && cur.phase !== 'active') {
+              discoverNativeLanHosts(600)
+            }
+          }
         }
 
         const handlePause = () => {
@@ -1019,6 +1056,9 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
       }
       if (patch.screenOrientation !== undefined) {
         setNativeScreenOrientationMode(merged.screenOrientation)
+      }
+      if (patch.flipToRearEnabled !== undefined) {
+        setNativeFlipToRearEnabled(merged.flipToRearEnabled)
       }
       if (patch.voiceTriggerMode === 'hold' && get().voiceSessionState === 'locked') {
         get().finishVoiceCapture(false)

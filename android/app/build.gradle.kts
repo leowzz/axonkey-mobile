@@ -57,6 +57,13 @@ android {
     }
 
     buildTypes {
+        debug {
+            val debugSuffix = (project.findProperty("debugAppIdSuffix") as? String)?.trim().orEmpty()
+            if (debugSuffix.isNotEmpty()) {
+                applicationIdSuffix = debugSuffix
+                versionNameSuffix = debugSuffix
+            }
+        }
         release {
             isMinifyEnabled = true
             isShrinkResources = true
