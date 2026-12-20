@@ -21,9 +21,7 @@ import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.log10
 import kotlin.math.max
 import kotlin.math.pow
-import kotlin.math.roundToInt
 import kotlin.math.sqrt
-import kotlin.math.tanh
 
 /**
  * Sample-Exact AKA1 Voice Capture & Live RMS Waveform Controller.
@@ -53,8 +51,6 @@ class VoiceCaptureController(
         // ~25Hz UI waveform callback interval (40ms)
         private const val LEVEL_EMIT_INTERVAL_MS = 40L
 
-        // Gentle desktop far-field gain (+6 dB with soft limiter) when capturing from the rear mic
-        private const val REAR_MIC_GAIN = 2.0
         private const val TAG = "AxonkeyVoice"
     }
 
@@ -287,9 +283,6 @@ class VoiceCaptureController(
 
                 val validBytes = if (readBytes > 0) (readBytes and -2) else 0
                 if (validBytes > 0) {
-                    if (session.useRearMic) {
-                        applySoftGainInPlace(pcmBuf, validBytes, REAR_MIC_GAIN)
-                    }
                     val ok = arbiter.sendVoicePcmFrame(
                         expectedSessionId = session.boundAuth.sessionId,
                         expectedInputGeneration = session.boundAuth.inputGeneration,
@@ -345,9 +338,6 @@ class VoiceCaptureController(
                     }
                     val validTail = if (tailBytes > 0) (tailBytes and -2) else 0
                     if (validTail <= 0) break
-                    if (session.useRearMic) {
-                        applySoftGainInPlace(pcmBuf, validTail, REAR_MIC_GAIN)
-                    }
 
                     val ok = arbiter.sendVoicePcmFrame(
                         expectedSessionId = session.boundAuth.sessionId,
@@ -518,26 +508,6 @@ class VoiceCaptureController(
                 TAG,
                 "Voice recording active: preferRear=$preferRearMic routedId=${routed.id} type=${routed.type} addr='$addr' name='${routed.productName}'"
             )
-        }
-    }
-
-    private fun applySoftGainInPlace(pcmBytes: ByteArray, byteLen: Int, gain: Double) {
-        var idx = 0
-        while (idx + 1 < byteLen) {
-            val lo = pcmBytes[idx].toInt() and 0xFF
-            val hi = pcmBytes[idx + 1].toInt() // sign-extended
-            val sample = (hi shl 8) or lo
-            val boosted = (sample / 32768.0) * gain
-            // Soft limiter prevents harsh clipping while lifting normal desktop speech clearly.
-            val limited = if (boosted > 0.75 || boosted < -0.75) {
-                tanh(boosted)
-            } else {
-                boosted
-            }
-            val out = (limited * 32767.0).roundToInt().coerceIn(-32768, 32767)
-            pcmBytes[idx] = (out and 0xFF).toByte()
-            pcmBytes[idx + 1] = ((out shr 8) and 0xFF).toByte()
-            idx += 2
         }
     }
 
