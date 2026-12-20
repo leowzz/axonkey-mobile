@@ -31,7 +31,8 @@ class VoiceCaptureController(
     private val context: Context,
     private val arbiter: OutboundArbiter,
     private val onRequestRecordPermission: () -> Unit,
-    private val onVoiceLevel: (Double) -> Unit
+    private val onVoiceLevel: (Double) -> Unit,
+    private val onVoiceAborted: (String) -> Unit = {}
 ) {
     companion object {
         private const val SAMPLE_RATE_HZ = 16_000
@@ -385,6 +386,7 @@ class VoiceCaptureController(
                         reason = "capture_abort"
                     )
                 }
+                onVoiceAborted("capture_abort")
             }
         } catch (_: Exception) {
             if (session.phase != StreamPhase.CANCELLING && session.cancelSent.compareAndSet(false, true)) {
@@ -394,6 +396,7 @@ class VoiceCaptureController(
                     streamId = session.streamId,
                     reason = "capture_error"
                 )
+                onVoiceAborted("capture_error")
             }
         } finally {
             try {

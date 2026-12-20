@@ -6,7 +6,7 @@ import { compareSemver, getNativeAppVersionInfo } from '../transport/nativeBridg
 
 export const MOBILE_PROTOCOL_API = 2
 export const MIN_REQUIRED_HOST_API = 1
-export const MIN_RECOMMENDED_HOST_VERSION = '1.9.0'
+export const MIN_RECOMMENDED_HOST_VERSION = '0.10.0'
 const DISMISSED_COMPAT_STORAGE_KEY = 'axonkey.mobile.dismissedCompatNotices.v1'
 
 export interface OutgoingVersionHandshake {

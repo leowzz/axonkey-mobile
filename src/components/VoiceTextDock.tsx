@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { CornerDownLeft, Keyboard, Mic, Send, X } from 'lucide-react'
 import { clsx } from 'clsx'
-import type { TextCommitMode } from '../protocol/types'
+import type { EmbeddedPadHeight, TextCommitMode } from '../protocol/types'
 import { useMobileStore } from '../state/useMobileStore'
 import { isNativeShell, triggerHaptic } from '../transport/nativeBridge'
 
@@ -11,9 +11,15 @@ const HYBRID_TAP_LOCK_MAX_MS = 220
 
 interface VoiceTextDockProps {
   compactLandscape?: boolean
+  embedded?: boolean
+  height?: EmbeddedPadHeight
 }
 
-export function VoiceTextDock({ compactLandscape = false }: VoiceTextDockProps) {
+export function VoiceTextDock({
+  compactLandscape = false,
+  embedded = false,
+  height = 'standard',
+}: VoiceTextDockProps) {
   const dockMode = useMobileStore((s) => s.localFeel.preferredDockMode)
   const voiceTriggerMode = useMobileStore((s) => s.localFeel.voiceTriggerMode)
   const effectiveTheme = useMobileStore((s) => s.effectiveTheme)
@@ -327,8 +333,26 @@ export function VoiceTextDock({ compactLandscape = false }: VoiceTextDockProps) 
     )
   }
 
+  const controlSizeCls = embedded
+    ? height === 'compact'
+      ? 'h-[46px] rounded-[16px]'
+      : height === 'tall'
+        ? 'h-[72px] rounded-[22px]'
+        : 'h-[56px] rounded-[18px]'
+    : 'h-[52px] rounded-[18px]'
+  const sideBtnWidthCls = embedded && height === 'tall' ? 'w-[56px]' : 'w-[48px]'
+  const sendBtnWidthCls = embedded && height === 'tall' ? 'w-[52px]' : 'w-11'
+  const voiceTextCls = embedded && height === 'tall' ? 'text-[14px]' : 'text-[13px]'
+
   return (
-    <div className="ak-dock shrink-0 px-3.5 pt-1 safe-bottom">
+    <div
+      data-testid={embedded ? 'embedded-voice-dock' : 'bottom-voice-dock'}
+      className={
+        embedded
+          ? 'w-full'
+          : 'ak-dock shrink-0 px-3.5 pt-1 pb-[calc(max(var(--ak-inset-bottom,0px),env(safe-area-inset-bottom,0px))+14px)]'
+      }
+    >
       {delivery &&
         delivery.status !== 'ok' &&
         delivery.status !== 'sent' &&
@@ -350,7 +374,11 @@ export function VoiceTextDock({ compactLandscape = false }: VoiceTextDockProps) 
           type="button"
           onClick={toggleDockMode}
           aria-label={dockMode === 'voice' ? '切换到键盘输入' : '切换到按住说话'}
-          className="tile-surface ak-elevated ak-text-2 h-[52px] w-[48px] rounded-[18px] border inline-flex items-center justify-center shrink-0 touch-none"
+          className={clsx(
+            'tile-surface ak-elevated ak-text-2 border inline-flex items-center justify-center shrink-0 touch-none',
+            controlSizeCls,
+            sideBtnWidthCls,
+          )}
         >
           {dockMode === 'voice' ? (
             <Keyboard className="w-4 h-4" />
@@ -370,7 +398,9 @@ export function VoiceTextDock({ compactLandscape = false }: VoiceTextDockProps) 
               onPointerUp={handleVoicePointerUp}
               onPointerCancel={handleVoicePointerCancel}
               className={clsx(
-                'relative flex-1 min-w-0 h-[52px] px-4 rounded-[18px] border text-[13px] font-semibold inline-flex items-center justify-center gap-2.5 select-none touch-none transition-all overflow-hidden',
+                'relative flex-1 min-w-0 px-4 border font-semibold inline-flex items-center justify-center gap-2.5 select-none touch-none transition-all overflow-hidden',
+                controlSizeCls,
+                voiceTextCls,
                 !connected
                   ? 'ak-pill ak-text-3 opacity-80'
                   : canceling
@@ -419,7 +449,11 @@ export function VoiceTextDock({ compactLandscape = false }: VoiceTextDockProps) 
                 data-testid="cancel-locked-voice"
                 aria-label="取消语音"
                 onClick={handleCancelLockedVoice}
-                className="tile-surface ak-elevated h-[52px] w-[48px] rounded-[18px] border border-rose-500/35 text-rose-400 inline-flex items-center justify-center shrink-0 active:scale-95 transition-transform"
+                className={clsx(
+                  'tile-surface ak-elevated border border-rose-500/35 text-rose-400 inline-flex items-center justify-center shrink-0 active:scale-95 transition-transform',
+                  controlSizeCls,
+                  sideBtnWidthCls,
+                )}
               >
                 <X className="w-4 h-4" />
               </button>
@@ -433,7 +467,10 @@ export function VoiceTextDock({ compactLandscape = false }: VoiceTextDockProps) 
                 triggerHaptic('tap')
                 setTextMode((m) => (m === 'paste' ? 'type' : 'paste'))
               }}
-              className="tile-surface ak-elevated ak-text-2 h-[52px] px-3 rounded-[18px] border text-xs font-medium shrink-0"
+              className={clsx(
+                'tile-surface ak-elevated ak-text-2 px-3 border text-xs font-medium shrink-0',
+                controlSizeCls,
+              )}
               aria-label="切换文本注入方式"
             >
               {textMode === 'paste' ? '粘贴' : '键入'}
@@ -452,7 +489,10 @@ export function VoiceTextDock({ compactLandscape = false }: VoiceTextDockProps) 
                 }
               }}
               placeholder="输入文字…"
-              className="ak-input flex-1 min-w-0 h-[52px] px-3.5 rounded-[18px] border text-sm focus:outline-none"
+              className={clsx(
+                'ak-input flex-1 min-w-0 px-3.5 border text-sm focus:outline-none',
+                controlSizeCls,
+              )}
             />
 
             <button
@@ -460,7 +500,11 @@ export function VoiceTextDock({ compactLandscape = false }: VoiceTextDockProps) 
               disabled={sendDisabled}
               onClick={() => handleSendText(false)}
               aria-label="仅发送文本"
-              className="tile-surface ak-elevated ak-text-1 h-[52px] w-11 rounded-[18px] inline-flex items-center justify-center border disabled:opacity-40 shrink-0"
+              className={clsx(
+                'tile-surface ak-elevated ak-text-1 inline-flex items-center justify-center border disabled:opacity-40 shrink-0',
+                controlSizeCls,
+                sendBtnWidthCls,
+              )}
             >
               <Send className="w-4 h-4" />
             </button>
@@ -470,7 +514,11 @@ export function VoiceTextDock({ compactLandscape = false }: VoiceTextDockProps) 
               disabled={sendDisabled}
               onClick={() => handleSendText(true)}
               aria-label="发送并回车"
-              className="ak-primary-solid h-[52px] w-11 rounded-[18px] border inline-flex items-center justify-center disabled:opacity-40 active:scale-95 transition-transform shrink-0"
+              className={clsx(
+                'ak-primary-solid border inline-flex items-center justify-center disabled:opacity-40 active:scale-95 transition-transform shrink-0',
+                controlSizeCls,
+                sendBtnWidthCls,
+              )}
             >
               <CornerDownLeft className="w-4 h-4" />
             </button>

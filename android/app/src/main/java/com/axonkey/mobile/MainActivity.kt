@@ -65,6 +65,14 @@ class MainActivity : ComponentActivity() {
     private var displayManager: DisplayManager? = null
 
     private val volumeLock = Any()
+    private val pinnedClientLock = Any()
+    private val baseWssClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(5, TimeUnit.SECONDS)
+            .readTimeout(0, TimeUnit.MILLISECONDS)
+            .build()
+    }
+    private val pinnedWssClients = HashMap<String, OkHttpClient>()
     private var isActivityResumed: Boolean = false
     private var volumeCaptureActive: Boolean = false
     private var volumeCaptureMode: String = "off"
@@ -150,6 +158,10 @@ class MainActivity : ComponentActivity() {
             onVoiceLevel = { level ->
                 val formatted = String.format(Locale.US, "%.4f", level.coerceIn(0.0, 1.0))
                 emitJs("window.__axonkeyNativeOnVoiceLevel && window.__axonkeyNativeOnVoiceLevel($formatted);")
+            },
+            onVoiceAborted = { reason ->
+                val quoted = JSONObject.quote(reason)
+                emitJs("window.__axonkeyNativeOnVoiceAborted && window.__axonkeyNativeOnVoiceAborted($quoted);")
             }
         )
 
@@ -469,6 +481,13 @@ class MainActivity : ComponentActivity() {
             tactileSoundPlayer.release()
         }
         arbiter.shutdown()
+        synchronized(pinnedClientLock) {
+            if (pinnedWssClients.isNotEmpty()) {
+                pinnedWssClients.clear()
+                baseWssClient.connectionPool.evictAll()
+                baseWssClient.dispatcher.executorService.shutdown()
+            }
+        }
         super.onDestroy()
     }
 
@@ -599,6 +618,11 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun buildPinnedClient(hostId: String, caCertDerB64: String): OkHttpClient {
+        val cacheKey = "$hostId:$caCertDerB64"
+        synchronized(pinnedClientLock) {
+            pinnedWssClients[cacheKey]?.let { return it }
+        }
+
         val derBytes = Base64.decode(caCertDerB64, Base64.DEFAULT)
         val cf = CertificateFactory.getInstance("X.509")
         val caCert = cf.generateCertificate(ByteArrayInputStream(derBytes))
@@ -617,14 +641,19 @@ class MainActivity : ComponentActivity() {
 
         val lowLatencySslFactory = TcpNoDelaySslSocketFactory(sslContext.socketFactory)
 
-        return OkHttpClient.Builder()
+        val built = baseWssClient.newBuilder()
             .sslSocketFactory(lowLatencySslFactory, trustManager)
             .hostnameVerifier { _, session ->
                 session.peerCertificates.isNotEmpty()
             }
-            .connectTimeout(5, TimeUnit.SECONDS)
-            .readTimeout(0, TimeUnit.MILLISECONDS)
             .build()
+
+        synchronized(pinnedClientLock) {
+            if (pinnedWssClients.size >= 8) {
+                pinnedWssClients.clear()
+            }
+            return pinnedWssClients.getOrPut(cacheKey) { built }
+        }
     }
 
     inner class AxonkeyNativeBridge {

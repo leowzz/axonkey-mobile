@@ -187,6 +187,19 @@ export function normalizePageZones(page: MobileDeckPage): MobileDeckZone[] {
         return
       }
 
+      if (z.kind === 'voice-dock') {
+        zones.push({
+          ...z,
+          id: zoneId,
+          kind: 'voice-dock',
+          ...(z.padHeight === 'compact' || z.padHeight === 'standard' || z.padHeight === 'tall'
+            ? { padHeight: z.padHeight }
+            : {}),
+          tileIds: [],
+        })
+        return
+      }
+
       zones.push({
         ...z,
         id: zoneId,
@@ -453,6 +466,18 @@ export function createNewZone(
     }
   }
 
+  if (kind === 'voice-dock') {
+    return {
+      zone: {
+        id: zoneId,
+        kind: 'voice-dock',
+        padHeight: 'standard',
+        tileIds: [],
+      },
+      addedTiles: [],
+    }
+  }
+
   if (kind === 'dpad-3x3') {
     const remainingBudget = Math.max(0, MAX_TILES_PER_PAGE - page.tiles.length)
     const addedTiles: MobileTile[] = []
@@ -496,6 +521,7 @@ export function createNewZone(
 }
 
 export type PageTemplateId =
+  | 'gesture-trackpad'
   | 'classic-remote'
   | 'media-tall'
   | 'pointer-mixed'
@@ -505,6 +531,10 @@ export const PAGE_TEMPLATES: readonly {
   id: PageTemplateId
   title: string
 }[] = [
+  {
+    id: 'gesture-trackpad',
+    title: '手势触控台',
+  },
   {
     id: 'classic-remote',
     title: '触控圆盘遥控',
@@ -529,6 +559,66 @@ export function createPageFromTemplate(
   customName?: string,
 ): MobileDeckPage {
   const pageId = makeCustomId('page')
+
+  if (template === 'gesture-trackpad') {
+    const gestureTiles: MobileTile[] = GESTURE_PAD_SLOT_SPECS.map((spec, idx) =>
+      createNewCustomTile(idx + 1, {
+        label: spec.label,
+        icon: spec.icon,
+        accent: 'slate',
+      }),
+    )
+    const deleteTile = createNewCustomTile(7, {
+      label: '删除',
+      icon: 'delete',
+      accent: 'slate',
+      colSpan: 2,
+      rowSpan: 1,
+    })
+    const enterTile = createNewCustomTile(8, {
+      label: '回车',
+      icon: 'enter',
+      accent: 'emerald',
+      colSpan: 2,
+      rowSpan: 1,
+    })
+    const tiles = [...gestureTiles, deleteTile, enterTile]
+    return {
+      id: pageId,
+      name: customName?.trim() || `手势触控台 ${pageIndex}`,
+      layout: 'remote',
+      columns: 4,
+      tiles,
+      zones: [
+        {
+          id: `${pageId}-gesture-pad`,
+          kind: 'gesture-pad',
+          padHeight: 'standard',
+          tileIds: gestureTiles.map((t) => t.id),
+        },
+        {
+          id: `${pageId}-pointer-pad`,
+          kind: 'pointer-pad',
+          pointerMode: 'trackpad',
+          padHeight: 'tall',
+          showButtons: true,
+          tileIds: [],
+        },
+        {
+          id: `${pageId}-voice-dock`,
+          kind: 'voice-dock',
+          padHeight: 'standard',
+          tileIds: [],
+        },
+        {
+          id: `${pageId}-actions`,
+          kind: 'bento-grid',
+          columns: 4,
+          tileIds: [deleteTile.id, enterTile.id],
+        },
+      ],
+    }
+  }
 
   if (template === 'pointer-mixed') {
     const tiles: MobileTile[] = [

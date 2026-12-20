@@ -71,7 +71,7 @@ export interface ForegroundContext {
 }
 
 export type PageLayout = 'remote' | 'grid'
-export type DeckZoneKind = 'bento-grid' | 'dpad-3x3' | 'pointer-pad' | 'gesture-pad'
+export type DeckZoneKind = 'bento-grid' | 'dpad-3x3' | 'pointer-pad' | 'gesture-pad' | 'voice-dock'
 export type EmbeddedPointerMode = 'trackpad' | 'relative'
 export type EmbeddedPadHeight = 'compact' | 'standard' | 'tall'
 
@@ -116,7 +116,7 @@ export interface MobileDeckZone {
   columns?: 2 | 3 | 4
   /** For 'pointer-pad': embedded pointer sub-mode ('trackpad' | 'relative') */
   pointerMode?: EmbeddedPointerMode
-  /** Optional height preset for embedded 'pointer-pad' or 'gesture-pad' */
+  /** Optional height preset for embedded 'pointer-pad', 'gesture-pad', or 'voice-dock' */
   padHeight?: EmbeddedPadHeight
   /** When false on 'pointer-pad', hides the bottom Left/Scroll/Right button strip (default true) */
   showButtons?: boolean

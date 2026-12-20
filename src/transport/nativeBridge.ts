@@ -1,5 +1,6 @@
 import type {
   AirMouseHandedness,
+  DeckSnapshot,
   DiscoveredLanHost,
   GyroMode,
   PairingOfferQr,
@@ -151,6 +152,7 @@ declare global {
     __axonkeyNativeOnQrScanned?: (raw: string) => void
     __axonkeyNativeOnLifecycle?: (state: 'paused' | 'resumed') => void
     __axonkeyNativeOnVoiceLevel?: (level: number) => void
+    __axonkeyNativeOnVoiceAborted?: (reason: string) => void
     __axonkeyNativeOnGyroState?: (state: string) => void
     __axonkeyNativeOnHostsDiscovered?: (jsonArray: string) => void
     __axonkeyNativeOnBack?: () => void
@@ -166,6 +168,7 @@ declare global {
 
 const FALLBACK_STORAGE_KEY = 'axonkey_mobile_saved_hosts_v1'
 const LOCAL_FEEL_STORAGE_KEY = 'axonkey_mobile_local_feel_v2'
+const LAST_DECK_STORAGE_KEY = 'axonkey_mobile_last_deck_v1'
 
 export function getDefaultPhoneName(): string {
   if (
@@ -196,7 +199,7 @@ export const DEFAULT_LOCAL_FEEL: LocalFeelPreferences = {
   hapticsEnabled: true,
   soundEnabled: false,
   keepScreenOn: true,
-  voiceTriggerMode: 'hold',
+  voiceTriggerMode: 'toggle',
   preferredDockMode: 'voice',
 }
 
@@ -380,6 +383,36 @@ export function saveLocalFeelPreferences(prefs: LocalFeelPreferences): void {
   if (typeof window === 'undefined') return
   try {
     window.localStorage.setItem(LOCAL_FEEL_STORAGE_KEY, JSON.stringify(prefs))
+  } catch {
+    // Ignore storage quota issues in restricted WebView environments.
+  }
+}
+
+export function loadCachedDeckSnapshot(): DeckSnapshot | null {
+  if (typeof window === 'undefined') return null
+  try {
+    const raw = window.localStorage.getItem(LAST_DECK_STORAGE_KEY)
+    if (!raw) return null
+    const parsed = JSON.parse(raw) as Partial<DeckSnapshot> | null
+    if (
+      !parsed ||
+      typeof parsed !== 'object' ||
+      !Array.isArray(parsed.pages) ||
+      parsed.pages.length === 0 ||
+      typeof parsed.activePageId !== 'string'
+    ) {
+      return null
+    }
+    return parsed as DeckSnapshot
+  } catch {
+    return null
+  }
+}
+
+export function saveCachedDeckSnapshot(deck: DeckSnapshot): void {
+  if (typeof window === 'undefined' || !Array.isArray(deck.pages) || deck.pages.length === 0) return
+  try {
+    window.localStorage.setItem(LAST_DECK_STORAGE_KEY, JSON.stringify(deck))
   } catch {
     // Ignore storage quota issues in restricted WebView environments.
   }
@@ -640,8 +673,8 @@ export function setNativeScreenOrientationMode(mode: ScreenOrientationMode): voi
 
 export function getNativeAppVersionInfo(): AppVersionInfo {
   const fallback: AppVersionInfo = {
-    versionName: '0.2.2',
-    versionCode: 4,
+    versionName: '0.2.3',
+    versionCode: 5,
     packageName: 'com.axonkey.mobile',
   }
   if (

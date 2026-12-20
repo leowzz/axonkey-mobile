@@ -1,6 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useMobileStore } from './useMobileStore'
-import { saveHostProfile, type AxonkeyAndroidBridge } from '../transport/nativeBridge'
+import {
+  loadCachedDeckSnapshot,
+  saveCachedDeckSnapshot,
+  saveHostProfile,
+  type AxonkeyAndroidBridge,
+} from '../transport/nativeBridge'
+import { DEFAULT_MOBILE_DECK } from '../transport/defaultDeck'
 
 describe('useMobileStore (LAN Auto-Discovery, Live Telemetry & Contextual Edit State)', () => {
   let connectUrls: string[] = []
@@ -72,6 +78,56 @@ describe('useMobileStore (LAN Auto-Discovery, Live Telemetry & Contextual Edit S
     expect(connectUrls.at(-1)).toBe('wss://192.168.1.88:59876/ws')
     expect(useMobileStore.getState().savedHosts[0].addrs).toEqual(['192.168.1.88:59876'])
     expect(JSON.parse(savedCredentialsJson)[0].addrs).toEqual(['192.168.1.88:59876'])
+  })
+
+  it('keeps the selected host and retry delay when a LAN scan returns during backoff', () => {
+    vi.useFakeTimers()
+    try {
+      const host = {
+        hostId: 'pc-a', hostName: 'A', addrs: ['192.168.1.10:50123'],
+        caCertDerB64: 'CERT', peerId: 'peer-a', peerToken: 'token-a', lastConnectedAt: 1,
+      }
+      const other = { hostId: 'pc-b', hostName: 'B', addrs: ['192.168.1.20:50123'] }
+      saveHostProfile({ ...host, ...other, peerId: 'peer-b', peerToken: 'token-b' })
+      const store = useMobileStore.getState()
+      store.connectSavedHost(host)
+      for (const delay of [200, 500]) {
+        window.__axonkeyNativeOnClose?.(1006, 'network_drop')
+        vi.advanceTimersByTime(delay)
+      }
+      window.__axonkeyNativeOnClose?.(1006, 'network_drop')
+      expect(window.AxonkeyNative!.discoverLanHosts).toHaveBeenCalledWith(600)
+      store.applyDiscoveredHosts([{ ...other, port: 50123 }])
+      expect(useMobileStore.getState().hostId).toBe(host.hostId)
+      store.applyDiscoveredHosts([{ ...host, port: 50123 }])
+      vi.advanceTimersByTime(1499)
+      expect(connectUrls).toHaveLength(3)
+      vi.advanceTimersByTime(1)
+      expect(connectUrls).toHaveLength(4)
+      store.disconnect()
+      store.applyDiscoveredHosts([{ ...host, port: 50123, addrs: ['192.168.1.11:50123'] }])
+      expect(connectUrls).toHaveLength(4)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('does not open a connection when discovery finishes in the background', () => {
+    const store = useMobileStore.getState()
+    store.init()
+    const host = {
+      hostId: 'pc-a', hostName: 'A', addrs: ['192.168.1.10:50123'],
+      caCertDerB64: 'CERT', peerId: 'peer-a', peerToken: 'token-a', lastConnectedAt: 1,
+    }
+    store.connectSavedHost(host)
+    window.__axonkeyNativeOnLifecycle?.('paused')
+    try {
+      store.applyDiscoveredHosts([{ ...host, port: 50123, addrs: ['192.168.1.12:50123'] }])
+      expect(connectUrls).toHaveLength(1)
+    } finally {
+      window.__axonkeyNativeOnLifecycle?.('resumed')
+    }
+    expect(connectUrls).toHaveLength(2)
   })
 
   it('wires native voice level, gyro guard & Plan B theme system bar callbacks cleanly', () => {
@@ -150,5 +206,32 @@ describe('useMobileStore (LAN Auto-Discovery, Live Telemetry & Contextual Edit S
 
     useMobileStore.getState().setLayoutEditing(false)
     expect(useMobileStore.getState().selectedEditItem).toBeNull()
+  })
+
+  it('persists and restores cached deck layout across cold init without flashing default deck', () => {
+    const customDeck = structuredClone(DEFAULT_MOBILE_DECK)
+    customDeck.pages = [
+      {
+        id: 'custom-gesture-console',
+        name: '手势触控台',
+        layout: 'remote',
+        columns: 4,
+        tiles: [],
+        zones: [{ id: 'z-voice', kind: 'voice-dock', padHeight: 'tall', tileIds: [] }],
+      },
+    ]
+    customDeck.activePageId = 'custom-gesture-console'
+
+    saveCachedDeckSnapshot(customDeck)
+    expect(loadCachedDeckSnapshot()?.activePageId).toBe('custom-gesture-console')
+
+    useMobileStore.setState({
+      phase: 'disconnected',
+      deck: structuredClone(DEFAULT_MOBILE_DECK),
+    })
+    useMobileStore.getState().init()
+
+    expect(useMobileStore.getState().deck.activePageId).toBe('custom-gesture-console')
+    expect(useMobileStore.getState().deck.pages[0]?.name).toBe('手势触控台')
   })
 })

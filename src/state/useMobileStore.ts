@@ -38,12 +38,14 @@ import {
   applyEffectiveThemeToDocument,
   DEFAULT_LOCAL_FEEL,
   discoverNativeLanHosts,
+  loadCachedDeckSnapshot,
   loadLocalFeelPreferences,
   loadSavedHosts,
   parseDiscoveredLanHosts,
   querySystemDarkMode,
   removeHostProfile,
   resolveEffectiveTheme,
+  saveCachedDeckSnapshot,
   saveHostProfile,
   saveLocalFeelPreferences,
   setHapticsEnabled,
@@ -354,6 +356,7 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
           triggerHaptic('confirm')
         },
         onReady: (payload) => {
+          saveCachedDeckSnapshot(payload.deckSnapshot)
           set({
             hostId: payload.hostId,
             hostName: payload.hostName,
@@ -369,9 +372,11 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
           triggerHaptic('confirm')
         },
         onDeckUpdate: (snapshot, revision) => {
+          saveCachedDeckSnapshot(snapshot)
           set({ deck: snapshot, deckRevision: revision, conflictBanner: null })
         },
         onDeckConflict: (latestSnapshot, latestRevision, message) => {
+          saveCachedDeckSnapshot(latestSnapshot)
           set({
             deck: latestSnapshot,
             deckRevision: latestRevision,
@@ -443,6 +448,18 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
           }
           set({ versionCompatNotice: notice, pairingOpen: false })
         },
+        onReconnectScheduled: (attempt) => {
+          if (appPausedRuntime) return
+          if (attempt === 3 || (attempt > 3 && (attempt - 3) % 4 === 0)) {
+            discoverNativeLanHosts(600)
+          }
+        },
+        onVoiceAborted: () => {
+          setVoiceRecordingActive(false)
+          if (get().voiceSessionState !== 'idle' || get().voiceLevel !== 0) {
+            set({ voiceLevel: 0, voiceSessionState: 'idle' })
+          }
+        },
         onError: (message) => {
           scheduleErrorToast(message)
         },
@@ -459,7 +476,7 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
     hostId: null,
     connectingHostAddr: null,
     capabilities: null,
-    deck: structuredClone(DEFAULT_MOBILE_DECK),
+    deck: loadCachedDeckSnapshot() ?? structuredClone(DEFAULT_MOBILE_DECK),
     deckRevision: 1,
     context: { appId: null, appName: null, profileName: '默认配置' },
     contextRevision: 1,
@@ -498,6 +515,7 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
     init: () => {
       const feel = loadLocalFeelPreferences()
       const hosts = loadSavedHosts()
+      const cachedDeck = loadCachedDeckSnapshot()
       const resolvedTheme = resolveEffectiveTheme(feel.themeMode)
       applyEffectiveThemeToDocument(resolvedTheme)
       setNativeScreenOrientationMode(feel.screenOrientation)
@@ -509,6 +527,7 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
         pointerTab: feel.preferredPointerTab,
         airMouseFeel: feel.airMouseFeel,
         effectiveTheme: resolvedTheme,
+        ...(cachedDeck && get().phase === 'disconnected' ? { deck: cachedDeck } : {}),
       })
       const client = ensureClient()
 
@@ -652,6 +671,14 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
           set({ voiceLevel: clamped })
         }
 
+        window.__axonkeyNativeOnVoiceAborted = (reason) => {
+          client.handleNativeVoiceAborted(reason || 'capture_abort')
+          setVoiceRecordingActive(false)
+          if (get().voiceSessionState !== 'idle' || get().voiceLevel !== 0) {
+            set({ voiceLevel: 0, voiceSessionState: 'idle' })
+          }
+        }
+
         window.__axonkeyNativeOnGyroState = (state) => {
           if (state === 'vertical_guard' || state === 'out_of_bounds') {
             if (gyroGuardTimer) clearTimeout(gyroGuardTimer)
@@ -749,39 +776,24 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
 
       const discoveredMap = new Map(discovered.map((d) => [d.hostId, d]))
       let latestSaved = prevSaved
-      let bestMatch: { updated: SavedHostProfile; prevPrimaryAddr: string | undefined } | null = null
+      let target: SavedHostProfile | null = null
 
       for (const saved of prevSaved) {
         const announce = discoveredMap.get(saved.hostId)
         if (!announce || announce.addrs.length === 0) continue
-        const prevPrimary = saved.addrs[0]
         const res = updateSavedHostAddrs(saved.hostId, announce.addrs, announce.hostName)
         latestSaved = res.hosts
-        if (!bestMatch && res.updated) {
-          bestMatch = { updated: res.updated, prevPrimaryAddr: prevPrimary }
-        }
+        if (saved.hostId === get().hostId) target = res.updated
       }
 
       if (latestSaved !== prevSaved) {
         set({ savedHosts: latestSaved })
       }
 
-      if (!bestMatch) return
-      const state = get()
-      if (state.phase === 'active') return
-
-      const newPrimary = bestMatch.updated.addrs[0]
-      const addrChanged =
-        bestMatch.prevPrimaryAddr !== newPrimary || state.connectingHostAddr !== newPrimary
-      const needsImmediateConnect =
-        state.phase === 'disconnected' ||
-        state.phase === 'closed' ||
-        state.hostId !== bestMatch.updated.hostId ||
-        addrChanged
-
-      if (needsImmediateConnect) {
-        get().connectSavedHost(bestMatch.updated)
-      }
+      const { phase, connectingHostAddr } = get()
+      if (!target || !connectingHostAddr || appPausedRuntime || phase === 'active') return
+      // An unchanged discovery result must not restart the reconnect backoff.
+      if (target.addrs[0] !== connectingHostAddr) get().connectSavedHost(target)
     },
 
     forgetHost: (hostId) => {
@@ -836,7 +848,9 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
         set({ selectedEditItem: null })
         return
       }
-      set({ deck: { ...deck, activePageId: pageId }, selectedEditItem: null })
+      const nextDeck = { ...deck, activePageId: pageId }
+      saveCachedDeckSnapshot(nextDeck)
+      set({ deck: nextDeck, selectedEditItem: null })
       ensureClient().sendDeckUpdate(get().deckRevision, { activePageId: pageId })
     },
 
@@ -940,6 +954,13 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
           const active = selectable.find((p) => p.id === s.deck.activePageId) ?? selectable[0]
           if (active) targetPageId = active.id
         }
+        const nextActiveDeck =
+          targetPageId && targetPageId !== s.deck.activePageId
+            ? { ...s.deck, activePageId: targetPageId }
+            : null
+        if (nextActiveDeck) {
+          saveCachedDeckSnapshot(nextActiveDeck)
+        }
         set({
           layoutEditing: true,
           workspaceMode: nextMode,
@@ -949,9 +970,7 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
           gyroGuard: null,
           voiceSessionState: 'idle',
           voiceLevel: 0,
-          ...(targetPageId && targetPageId !== s.deck.activePageId
-            ? { deck: { ...s.deck, activePageId: targetPageId } }
-            : {}),
+          ...(nextActiveDeck ? { deck: nextActiveDeck } : {}),
         })
         if (targetPageId && targetPageId !== s.deck.activePageId) {
           ensureClient().sendDeckUpdate(s.deckRevision, { activePageId: targetPageId })
@@ -1057,6 +1076,7 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
           : {}),
         pages: nextPages,
       }
+      saveCachedDeckSnapshot(nextDeck)
       set({ deck: nextDeck })
       ensureClient().sendDeckUpdate(deckRevision, patch)
     },
@@ -1241,6 +1261,22 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
       const page = deck.pages.find((p) => p.id === pageId)
       if (!page) return null
       const zones = normalizePageZones(page)
+      if (kind === 'voice-dock') {
+        const existing = zones.find((z) => z.kind === 'voice-dock')
+        if (existing) {
+          if (layoutEditing) {
+            set({
+              selectedEditItem: {
+                kind: 'zone',
+                pageId,
+                zoneId: existing.id,
+              },
+            })
+          }
+          get().showHudToast('当前页面已有语音输入栏')
+          return existing
+        }
+      }
       if (zones.length >= MAX_ZONES_PER_PAGE) {
         set({ errorToast: `单页最多支持 ${MAX_ZONES_PER_PAGE} 个组件` })
         return null
@@ -1380,6 +1416,7 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
           ? { scrollSensitivity: patch.scrollSensitivity }
           : {}),
       }
+      saveCachedDeckSnapshot(nextDeck)
       set({ deck: nextDeck })
       ensureClient().sendDeckUpdate(deckRevision, patch)
     },

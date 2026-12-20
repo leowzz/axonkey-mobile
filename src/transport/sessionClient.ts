@@ -73,10 +73,12 @@ export interface SessionListener {
     message?: string,
   ) => void
   onVersionNotice?: (notice: VersionCompatibilityNotice | null) => void
+  onReconnectScheduled?: (attempt: number, delayMs: number) => void
+  onVoiceAborted?: (reason: string) => void
   onError?: (message: string) => void
 }
 
-const BACKOFF_MS = [150, 300, 600, 1500]
+const BACKOFF_MS = [200, 500, 1500, 3000, 5000, 10000]
 
 export class NativeWssTransport implements TransportAdapter {
   readonly usesNativeArbiter = true
@@ -162,6 +164,7 @@ export class MobileSessionClient {
   private reconnectAttempt = 0
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null
   private allowAutoReconnect = true
+  private hidden = false
   private readonly now: () => number
   private reqCounter = 1
 
@@ -246,10 +249,7 @@ export class MobileSessionClient {
   disconnect(reason = 'user_disconnect'): void {
     this.abortActiveVoiceIfNeeded(reason)
     this.allowAutoReconnect = false
-    if (this.reconnectTimer) {
-      clearTimeout(this.reconnectTimer)
-      this.reconnectTimer = null
-    }
+    this.clearReconnectTimer()
     if (this.phase === 'active' && this.sessionId) {
       this.sendRaw({
         type: 'input.cancel',
@@ -270,6 +270,8 @@ export class MobileSessionClient {
   }
 
   handleVisibilityHidden(): void {
+    this.hidden = true
+    this.clearReconnectTimer()
     this.abortActiveVoiceIfNeeded('paused')
     if (this.phase === 'active' && this.sessionId) {
       this.sendRaw({
@@ -287,18 +289,32 @@ export class MobileSessionClient {
       this.inputGeneration = 0
       this.capabilities = null
       this.setPhase('disconnected', '回到前台将自动重连')
+    } else if (this.transport) {
+      clearNativeSessionAuth()
+      this.leaseExpiresAtMs = 0
+      const pending = this.transport
+      this.transport = null
+      this.sessionId = null
+      this.inputGeneration = 0
+      this.capabilities = null
+      pending.close('app_backgrounded')
+      if (this.phase !== 'closed') {
+        this.setPhase('disconnected', '回到前台将自动重连')
+      }
     } else {
       clearNativeSessionAuth()
     }
   }
 
   handleVisibilityVisible(): void {
+    this.hidden = false
     if (
       this.phase === 'disconnected' &&
       this.allowAutoReconnect &&
       this.activeHost &&
       this.transportFactory
     ) {
+      this.clearReconnectTimer()
       this.reconnectAttempt = 0
       this.openHostConnection()
     }
@@ -558,6 +574,14 @@ export class MobileSessionClient {
     this.abortActiveVoiceIfNeeded(reason)
   }
 
+  handleNativeVoiceAborted(reason = 'capture_abort'): void {
+    if (this.activeVoiceStreamId === null) return
+    this.activeVoiceStreamId = null
+    this.activeVoiceUsesNative = false
+    this.activeVoiceUsesLegacy = false
+    this.listener.onVoiceAborted?.(reason)
+  }
+
   private abortActiveVoiceIfNeeded(reason: string): void {
     if (this.activeVoiceStreamId === null) {
       stopNativeAudioCapture()
@@ -621,6 +645,7 @@ export class MobileSessionClient {
 
   private openHostConnection(): void {
     if (!this.activeHost || !this.transportFactory) return
+    this.clearReconnectTimer()
     const host = this.activeHost
     this.setPhase('authenticating', `正在连接 ${host.hostName}…`)
     const adapter = this.transportFactory(host, this.reconnectAttempt)
@@ -728,12 +753,23 @@ export class MobileSessionClient {
       }
       case 'server.tick': {
         if (msg.sessionId !== this.sessionId || msg.inputEpoch !== this.inputEpoch) return
+        const prevGeneration = this.inputGeneration
         this.leaseId = msg.leaseId
         if (msg.inputGeneration !== undefined) {
           this.inputGeneration = msg.inputGeneration
         }
         this.leaseExpiresAtMs = this.now() + msg.leaseTtlMs
         this.syncNativeAuth()
+        if (
+          this.activeVoiceStreamId !== null &&
+          msg.inputGeneration !== undefined &&
+          msg.inputGeneration !== prevGeneration
+        ) {
+          this.activeVoiceStreamId = null
+          this.activeVoiceUsesNative = false
+          this.activeVoiceUsesLegacy = false
+          this.listener.onVoiceAborted?.('generation_changed')
+        }
         this.sendRaw({
           type: 'client.alive',
           sessionId: this.sessionId,
@@ -742,11 +778,22 @@ export class MobileSessionClient {
         break
       }
       case 'deck.snapshot': {
+        const prevGeneration = this.inputGeneration
         this.inputEpoch = msg.inputEpoch
         if (msg.inputGeneration !== undefined) {
           this.inputGeneration = msg.inputGeneration
         }
         this.syncNativeAuth()
+        if (
+          this.activeVoiceStreamId !== null &&
+          msg.inputGeneration !== undefined &&
+          msg.inputGeneration !== prevGeneration
+        ) {
+          this.activeVoiceStreamId = null
+          this.activeVoiceUsesNative = false
+          this.activeVoiceUsesLegacy = false
+          this.listener.onVoiceAborted?.('generation_changed')
+        }
         this.listener.onDeckUpdate?.(msg.deckSnapshot, msg.deckRevision)
         break
       }
@@ -838,13 +885,25 @@ export class MobileSessionClient {
     if (this.phase === 'closed') return
 
     this.setPhase('disconnected', reason || '连接已断开')
+    if (this.hidden) return
     if (this.allowAutoReconnect && this.activeHost && this.transportFactory) {
+      this.clearReconnectTimer()
       const delay = BACKOFF_MS[Math.min(this.reconnectAttempt, BACKOFF_MS.length - 1)]
       this.reconnectAttempt += 1
+      const attempt = this.reconnectAttempt
+      this.listener.onReconnectScheduled?.(attempt, delay)
       this.reconnectTimer = setTimeout(() => {
         this.reconnectTimer = null
+        if (this.hidden || !this.allowAutoReconnect) return
         this.openHostConnection()
       }, delay)
+    }
+  }
+
+  private clearReconnectTimer(): void {
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer)
+      this.reconnectTimer = null
     }
   }
 
