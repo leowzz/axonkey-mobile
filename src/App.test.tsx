@@ -124,7 +124,7 @@ describe('Axonkey Mobile Production UX — Zero Demo Remnants, Same-LAN Guidance
       expect(screen.getByText('Studio PC')).toBeTruthy()
       expect(screen.getByText('豆包')).toBeTruthy()
       expect(screen.queryByText('继续执行')).toBeNull()
-      expect(screen.getByText('按住说话')).toBeTruthy()
+      expect(screen.getByText('点击说话')).toBeTruthy()
 
       // Unbound tile feedback uses subtle keycap nudge + auto-fading HUD capsule (zero legacy top error bar)
       const sendWssSpy = vi.spyOn(window.AxonkeyNative!, 'sendWssText')

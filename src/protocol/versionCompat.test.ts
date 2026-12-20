@@ -28,6 +28,13 @@ describe('versionCompat bidirectional evaluation', () => {
       capabilities: BASE_CAPS,
     })
     expect(res).toBeNull()
+
+    const resZeroTen = evaluateHostCapabilitiesCompatibility({
+      mobileVersion: '0.2.2',
+      hostName: 'Studio PC',
+      capabilities: { ...BASE_CAPS, hostVersion: '0.10.12' },
+    })
+    expect(resZeroTen).toBeNull()
   })
 
   it('distinguishes soft experience-degradation notices for mobile vs desktop', () => {

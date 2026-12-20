@@ -197,7 +197,7 @@ export const DEFAULT_LOCAL_FEEL: LocalFeelPreferences = {
   hapticsEnabled: true,
   soundEnabled: false,
   keepScreenOn: true,
-  voiceTriggerMode: 'hold',
+  voiceTriggerMode: 'toggle',
   preferredDockMode: 'voice',
 }
 
