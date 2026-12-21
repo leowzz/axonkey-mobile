@@ -248,6 +248,20 @@ class MainActivity : ComponentActivity() {
                     val quoted = JSONObject.quote(errorMessage)
                     emitJs("window.__axonkeyNativeOnError && window.__axonkeyNativeOnError($quoted);")
                 }
+            },
+            onRootAccessChanged = { hasRoot ->
+                runOnUiThread {
+                    if (!isDestroyed) {
+                        emitJs("window.__axonkeyNativeOnRootAccessChanged && window.__axonkeyNativeOnRootAccessChanged($hasRoot);")
+                    }
+                }
+            },
+            onRearFlipTriggered = { eventId ->
+                runOnUiThread {
+                    if (!isDestroyed) {
+                        emitJs("window.__axonkeyNativeOnRearFlipTriggered && window.__axonkeyNativeOnRearFlipTriggered($eventId);")
+                    }
+                }
             }
         )
         RearFlipRuntime.onPreparingMoveToMain = {
@@ -1355,6 +1369,18 @@ class MainActivity : ComponentActivity() {
         @JavascriptInterface
         fun hasRearDisplay(): Boolean =
             ::rearDisplayController.isInitialized && rearDisplayController.hasRearDisplay()
+
+        @JavascriptInterface
+        fun hasRootAccess(): Boolean =
+            ::rearDisplayController.isInitialized && rearDisplayController.hasRootAccess()
+
+        @JavascriptInterface
+        fun consumePendingRearFlipEventId(): Long =
+            if (::rearDisplayController.isInitialized) {
+                rearDisplayController.consumePendingRearFlipEventId()
+            } else {
+                0L
+            }
 
         @JavascriptInterface
         fun isOnRearDisplay(): Boolean =

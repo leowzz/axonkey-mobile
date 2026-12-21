@@ -8,6 +8,9 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.view.Display
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Activity-scoped coordinator for rear display detection and state synchronization.
@@ -18,11 +21,20 @@ class RearDisplayController(
     private val activity: Activity,
     private val onDisplayModeChanged: (isRear: Boolean, displayId: Int) -> Unit,
     private val onMoveFeedback: (ok: Boolean, toRear: Boolean, errorMessage: String?) -> Unit,
+    private val onRootAccessChanged: (hasRoot: Boolean) -> Unit = {},
+    private val onRearFlipTriggered: (eventId: Long) -> Unit = {},
 ) {
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val displayManager =
         activity.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
+    private val rootProbeExecutor = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "axonkey-root-probe").apply { isDaemon = true }
+    }
+    private val rootProbeInFlight = AtomicBoolean(false)
+
+    @Volatile
+    private var rootProbeCompleted = false
 
     @Volatile
     private var flipEnabled = true
@@ -45,6 +57,12 @@ class RearDisplayController(
                 onMoveFeedback(ok, toRear, error)
             }
         }
+        RearFlipRuntime.onRootAccessChanged = { hasRoot ->
+            mainHandler.post { onRootAccessChanged(hasRoot) }
+        }
+        RearFlipRuntime.onRearFlipTriggered = { eventId ->
+            mainHandler.post { onRearFlipTriggered(eventId) }
+        }
     }
 
     fun findRearDisplayId(): Int {
@@ -63,6 +81,10 @@ class RearDisplayController(
 
     fun hasRearDisplay(): Boolean = findRearDisplayId() != INVALID_DISPLAY_ID
 
+    fun hasRootAccess(): Boolean = RearFlipRuntime.hasRootAccess
+
+    fun consumePendingRearFlipEventId(): Long = RearFlipRuntime.consumePendingRearFlipEventId()
+
     fun currentDisplayId(): Int {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             runCatching { activity.display?.displayId }.getOrNull()?.let { return it }
@@ -77,8 +99,14 @@ class RearDisplayController(
     fun isDisplayTransferring(): Boolean = RearFlipRuntime.isTransferring()
 
     fun setFlipToRearEnabled(enabled: Boolean) {
+        val newlyEnabled = enabled && !flipEnabled
         flipEnabled = enabled
-        mainHandler.post { syncBackgroundService() }
+        mainHandler.post {
+            syncBackgroundService()
+            if (enabled && hasRearDisplay()) {
+                probeRootAccessAsync(force = newlyEnabled)
+            }
+        }
     }
 
     fun syncCurrentDisplay(forceNotify: Boolean = false) {
@@ -105,6 +133,9 @@ class RearDisplayController(
         RearFlipRuntime.isMainActivityResumed = true
         syncCurrentDisplay()
         syncBackgroundService()
+        if (flipEnabled && hasRearDisplay()) {
+            probeRootAccessAsync(force = false)
+        }
     }
 
     fun onPause() {
@@ -115,6 +146,38 @@ class RearDisplayController(
         RearFlipRuntime.isMainActivityResumed = false
         RearFlipRuntime.isVoiceCapturing = false
         RearFlipRuntime.onDisplayTransitionDone = null
+        RearFlipRuntime.onRootAccessChanged = null
+        RearFlipRuntime.onRearFlipTriggered = null
+        rootProbeExecutor.shutdownNow()
+    }
+
+    private fun probeRootAccessAsync(force: Boolean) {
+        if (!force && (rootProbeCompleted || RearFlipRuntime.hasRootAccess)) return
+        if (!rootProbeInFlight.compareAndSet(false, true)) return
+        runCatching {
+            rootProbeExecutor.execute {
+                val granted = try {
+                    val proc = ProcessBuilder("su", "-c", "id")
+                        .redirectErrorStream(true)
+                        .start()
+                    val finished = proc.waitFor(2500, TimeUnit.MILLISECONDS)
+                    if (!finished) {
+                        proc.destroyForcibly()
+                        false
+                    } else {
+                        val output = proc.inputStream.bufferedReader().use { it.readText() }
+                        proc.exitValue() == 0 && output.contains("uid=0")
+                    }
+                } catch (_: Exception) {
+                    false
+                }
+                rootProbeCompleted = true
+                rootProbeInFlight.set(false)
+                RearFlipRuntime.updateRootAccess(granted)
+            }
+        }.onFailure {
+            rootProbeInFlight.set(false)
+        }
     }
 
     fun moveToRearDisplay(automatic: Boolean = false): Boolean {

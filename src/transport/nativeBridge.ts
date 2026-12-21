@@ -144,6 +144,8 @@ export interface AxonkeyAndroidBridge {
 
   // Dual-display / Xiaomi 17 Pro rear screen integration
   hasRearDisplay?(): boolean
+  hasRootAccess?(): boolean
+  consumePendingRearFlipEventId?(): number
   isOnRearDisplay?(): boolean
   moveToRearDisplay?(): boolean
   moveToMainDisplay?(): boolean
@@ -179,6 +181,8 @@ declare global {
     __axonkeyNativeOnBack?: () => void
     __axonkeyNativeOnSystemDarkChanged?: (isDark: boolean) => void
     __axonkeyNativeOnDisplayModeChanged?: (isRear: boolean, displayId: number) => void
+    __axonkeyNativeOnRootAccessChanged?: (hasRoot: boolean) => void
+    __axonkeyNativeOnRearFlipTriggered?: (eventId: number) => void
     __axonkeyNativeOnVolumeKey?: (
       key: 'up' | 'down',
       phase: 'down' | 'up' | 'repeat',
@@ -1006,6 +1010,31 @@ export function hasNativeRearDisplay(): boolean {
     }
   }
   return isRearPreviewQueryEnabled()
+}
+
+export function hasNativeRootAccess(): boolean {
+  if (typeof window === 'undefined') return false
+  if (typeof window.AxonkeyNative?.hasRootAccess === 'function') {
+    try {
+      return Boolean(window.AxonkeyNative.hasRootAccess())
+    } catch {
+      return false
+    }
+  }
+  return false
+}
+
+export function consumePendingNativeRearFlipEventId(): number {
+  if (typeof window === 'undefined') return 0
+  if (typeof window.AxonkeyNative?.consumePendingRearFlipEventId === 'function') {
+    try {
+      const id = Number(window.AxonkeyNative.consumePendingRearFlipEventId())
+      return Number.isFinite(id) && id > 0 ? id : 0
+    } catch {
+      return 0
+    }
+  }
+  return 0
 }
 
 export function queryIsOnRearDisplay(): boolean {

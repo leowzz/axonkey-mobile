@@ -36,9 +36,11 @@ import {
 import { DEFAULT_MOBILE_DECK } from '../transport/defaultDeck'
 import {
   applyEffectiveThemeToDocument,
+  consumePendingNativeRearFlipEventId,
   DEFAULT_LOCAL_FEEL,
   discoverNativeLanHosts,
   hasNativeRearDisplay,
+  hasNativeRootAccess,
   loadCachedDeckSnapshot,
   loadLocalFeelPreferences,
   loadSavedHosts,
@@ -166,6 +168,7 @@ interface MobileStoreState {
   aboutSheetOpen: boolean
   embeddedAirMouseActive: boolean
   hasRearDisplay: boolean
+  hasRootAccess: boolean
   isRearDisplay: boolean
 
   layoutEditing: boolean
@@ -248,7 +251,10 @@ interface MobileStoreState {
 }
 
 const pendingTileReqMap = new Map<string, string>()
+const silentFlipReqIds = new Set<string>()
 const activeEmbeddedAirMouseZoneIds = new Set<string>()
+const MOBILE_FLIP_TILE_ID = 'mobile.flip'
+const REAR_FLIP_EVENT_TTL_MS = 6_000
 const heldVolKeyButtons = new Map<
   'up' | 'down',
   { button: PointerButtonName; pressId: string }
@@ -267,6 +273,8 @@ let appPausedRuntime = false
 let textInputFocusedRuntime = false
 let lastVolCaptureActive: boolean | null = null
 let lastVolCaptureMode: VolumeKeyMouseMode | null = null
+let lastHandledRearFlipEventId = 0
+let pendingRearFlipEvent: { eventId: number; expiresAtMs: number } | null = null
 
 function computeShouldCaptureVolumeKeys(state: MobileStoreState): boolean {
   if (appPausedRuntime || textInputFocusedRuntime) return false
@@ -335,6 +343,52 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
     return null
   }
 
+  const syncRearFlipCapability = (state: MobileStoreState) => {
+    const enabled = Boolean(
+      state.hasRearDisplay && state.hasRootAccess && state.localFeel.flipToRearEnabled,
+    )
+    ensureClient().setRearFlipEnabled(enabled)
+  }
+
+  const tryDispatchPendingRearFlip = () => {
+    const pending = pendingRearFlipEvent
+    if (!pending) return
+    if (Date.now() > pending.expiresAtMs) {
+      pendingRearFlipEvent = null
+      return
+    }
+    const state = get()
+    if (!state.localFeel.flipToRearEnabled || !state.hasRearDisplay) {
+      pendingRearFlipEvent = null
+      return
+    }
+    const client = ensureClient()
+    if (!client.isInputReady()) return
+    pendingRearFlipEvent = null
+    const reqId = client.sendTileActivate(MOBILE_FLIP_TILE_ID, 'tap')
+    if (reqId) {
+      silentFlipReqIds.add(reqId)
+    }
+  }
+
+  const queueRearFlipTrigger = (eventId: number) => {
+    if (!Number.isFinite(eventId) || eventId <= 0 || eventId <= lastHandledRearFlipEventId) {
+      return
+    }
+    lastHandledRearFlipEventId = eventId
+    const cur = get()
+    if (!cur.hasRootAccess) {
+      set({ hasRootAccess: true })
+      syncRearFlipCapability(get())
+    }
+    if (!get().localFeel.flipToRearEnabled) return
+    pendingRearFlipEvent = {
+      eventId,
+      expiresAtMs: Date.now() + REAR_FLIP_EVENT_TTL_MS,
+    }
+    tryDispatchPendingRearFlip()
+  }
+
   const ensureClient = (): MobileSessionClient => {
     if (singletonClient) return singletonClient
     singletonClient = new MobileSessionClient(
@@ -375,6 +429,7 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
             errorToast: null,
           })
           triggerHaptic('confirm')
+          tryDispatchPendingRearFlip()
         },
         onDeckUpdate: (snapshot, revision) => {
           saveCachedDeckSnapshot(snapshot)
@@ -393,12 +448,20 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
           set({ context, contextRevision: revision })
         },
         onCommandResult: (requestId, ok, code, message) => {
+          const isSilentFlip = silentFlipReqIds.delete(requestId)
           const tileId = pendingTileReqMap.get(requestId)
           const isUnbound =
             !ok &&
             (code === 'unbound_tile' ||
               code === 'unbound_hold' ||
               Boolean(message && message.includes('未绑定')))
+
+          if (isSilentFlip) {
+            if (!ok && !isUnbound && message) {
+              scheduleErrorToast(message)
+            }
+            return
+          }
 
           if (tileId) {
             pendingTileReqMap.delete(requestId)
@@ -501,6 +564,7 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
     aboutSheetOpen: false,
     embeddedAirMouseActive: false,
     hasRearDisplay: hasNativeRearDisplay(),
+    hasRootAccess: hasNativeRootAccess(),
     isRearDisplay: queryIsOnRearDisplay(),
 
     layoutEditing: false,
@@ -536,10 +600,16 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
         airMouseFeel: feel.airMouseFeel,
         effectiveTheme: resolvedTheme,
         hasRearDisplay: hasNativeRearDisplay(),
+        hasRootAccess: hasNativeRootAccess(),
         isRearDisplay: queryIsOnRearDisplay(),
         ...(cachedDeck && get().phase === 'disconnected' ? { deck: cachedDeck } : {}),
       })
       const client = ensureClient()
+      syncRearFlipCapability(get())
+      const initialPendingFlipId = consumePendingNativeRearFlipEventId()
+      if (initialPendingFlipId > 0) {
+        queueRearFlipTrigger(initialPendingFlipId)
+      }
 
       if (typeof window !== 'undefined') {
         window.__axonkeyNativeOnVolumeKey = (key, keyPhase) => {
@@ -663,12 +733,28 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
                 }
               : {}),
           }))
+          syncRearFlipCapability(get())
+          if (!nextRear) {
+            pendingRearFlipEvent = null
+          }
           if (nextRear) {
             const cur = get()
             if (cur.savedHosts.length > 0 && cur.phase !== 'active') {
               discoverNativeLanHosts(600)
             }
           }
+        }
+
+        window.__axonkeyNativeOnRootAccessChanged = (hasRoot) => {
+          const nextRoot = Boolean(hasRoot)
+          if (get().hasRootAccess !== nextRoot) {
+            set({ hasRootAccess: nextRoot })
+          }
+          syncRearFlipCapability(get())
+        }
+
+        window.__axonkeyNativeOnRearFlipTriggered = (eventId) => {
+          queueRearFlipTrigger(Number(eventId))
         }
 
         const handlePause = () => {
@@ -687,6 +773,10 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
           refreshSystemTheme()
           client.handleVisibilityVisible()
           syncVolumeKeyCaptureWithStore(get())
+          const pendingFlipId = consumePendingNativeRearFlipEventId()
+          if (pendingFlipId > 0) {
+            queueRearFlipTrigger(pendingFlipId)
+          }
           const s = get()
           if (s.savedHosts.length > 0 && s.phase !== 'active') {
             discoverNativeLanHosts(600)
@@ -1071,6 +1161,12 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
         ...(patch.preferredPointerTab ? { pointerTab: patch.preferredPointerTab } : {}),
         ...(patch.airMouseFeel ? { airMouseFeel: patch.airMouseFeel } : {}),
       })
+      if (patch.flipToRearEnabled !== undefined) {
+        syncRearFlipCapability(get())
+        if (!merged.flipToRearEnabled) {
+          pendingRearFlipEvent = null
+        }
+      }
     },
 
     clearGyroGuard: () => {

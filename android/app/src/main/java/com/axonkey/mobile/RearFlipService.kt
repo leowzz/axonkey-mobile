@@ -24,6 +24,7 @@ import android.view.Display
 import androidx.core.app.NotificationCompat
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.abs
 
 /**
@@ -55,10 +56,52 @@ object RearFlipRuntime {
     var cooldownUntilMs: Long = 0L
 
     @Volatile
+    var hasRootAccess: Boolean = false
+
+    @Volatile
     var onDisplayTransitionDone: ((ok: Boolean, toRear: Boolean, error: String?) -> Unit)? = null
 
     @Volatile
     var onPreparingMoveToMain: (() -> Unit)? = null
+
+    @Volatile
+    var onRootAccessChanged: ((hasRoot: Boolean) -> Unit)? = null
+
+    @Volatile
+    var onRearFlipTriggered: ((eventId: Long) -> Unit)? = null
+
+    private val flipEventSeq = AtomicLong(0L)
+    private val pendingFlipLock = Any()
+    private var pendingRearFlipEventId: Long = 0L
+    private var pendingRearFlipAtMs: Long = 0L
+
+    fun updateRootAccess(granted: Boolean) {
+        val changed = hasRootAccess != granted
+        hasRootAccess = granted
+        if (changed) {
+            onRootAccessChanged?.invoke(granted)
+        }
+    }
+
+    fun recordRearFlipTrigger(): Long {
+        val id = flipEventSeq.incrementAndGet()
+        synchronized(pendingFlipLock) {
+            pendingRearFlipEventId = id
+            pendingRearFlipAtMs = SystemClock.elapsedRealtime()
+        }
+        return id
+    }
+
+    fun consumePendingRearFlipEventId(maxAgeMs: Long = 6_000L): Long {
+        synchronized(pendingFlipLock) {
+            val id = pendingRearFlipEventId
+            val atMs = pendingRearFlipAtMs
+            pendingRearFlipEventId = 0L
+            pendingRearFlipAtMs = 0L
+            if (id <= 0L) return 0L
+            return if (SystemClock.elapsedRealtime() - atMs <= maxAgeMs) id else 0L
+        }
+    }
 
     fun markTransferring(durationMs: Long = 1400L) {
         transferringUntilMs = SystemClock.elapsedRealtime() + durationMs
@@ -430,6 +473,10 @@ class RearFlipService : Service(), SensorEventListener {
                 if (result.ok) {
                     enteredRearFromBackground = !wasInForegroundOnMain
                     RearFlipRuntime.markTransferring(600L)
+                    if (automatic) {
+                        val flipEventId = RearFlipRuntime.recordRearFlipTrigger()
+                        RearFlipRuntime.onRearFlipTriggered?.invoke(flipEventId)
+                    }
                     notifyResult(true, true, null)
                 } else {
                     RearFlipRuntime.transferringUntilMs = 0L
@@ -722,6 +769,7 @@ class RearFlipService : Service(), SensorEventListener {
             }
             val output = proc.inputStream.bufferedReader().use { it.readText() }.trim()
             if (proc.exitValue() == 0) {
+                RearFlipRuntime.updateRootAccess(true)
                 ShellResult(true, output = output)
             } else {
                 val hint = if (output.isEmpty()) "请确认已给 Axonkey 授予 Root 权限" else output.take(120)

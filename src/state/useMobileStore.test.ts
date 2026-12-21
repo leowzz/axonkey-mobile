@@ -234,4 +234,98 @@ describe('useMobileStore (LAN Auto-Discovery, Live Telemetry & Contextual Edit S
     expect(useMobileStore.getState().deck.activePageId).toBe('custom-gesture-console')
     expect(useMobileStore.getState().deck.pages[0]?.name).toBe('手势触控台')
   })
+
+  it('syncs rearFlipEnabled capability and dispatches mobile.flip once connected after background flip', () => {
+    const sentMessages: Array<Record<string, unknown>> = []
+    window.AxonkeyNative = {
+      ...window.AxonkeyNative!,
+      hasRearDisplay: vi.fn(() => true),
+      hasRootAccess: vi.fn(() => true),
+      setFlipToRearEnabled: vi.fn(),
+      sendWssText: vi.fn((raw: string) => {
+        sentMessages.push(JSON.parse(raw))
+        return true
+      }),
+    }
+
+    const host = {
+      hostId: 'pc-flip',
+      hostName: 'Mac Studio',
+      addrs: ['192.168.1.99:49672'],
+      caCertDerB64: 'CERT',
+      peerId: 'peer-flip',
+      peerToken: 'token-flip',
+      lastConnectedAt: 1000,
+    }
+    saveHostProfile(host)
+
+    const store = useMobileStore.getState()
+    store.init()
+
+    // Background flip arrives before WSS handshake finishes
+    window.__axonkeyNativeOnRearFlipTriggered?.(101)
+    // Duplicate eventId is ignored
+    window.__axonkeyNativeOnRearFlipTriggered?.(101)
+
+    store.connectSavedHost(host)
+    window.__axonkeyNativeOnOpen?.()
+
+    const authMsg = sentMessages.find((m) => m.type === 'client.auth')
+    expect(authMsg?.rearFlipEnabled).toBe(true)
+
+    // Complete server.ready -> queued mobile.flip fires automatically
+    window.__axonkeyNativeOnMessage?.(
+      JSON.stringify({
+        type: 'server.ready',
+        sessionId: 'sess-flip',
+        inputEpoch: 1,
+        inputGeneration: 1,
+        leaseId: 1,
+        leaseTtlMs: 750,
+        tickIntervalMs: 250,
+        hostId: host.hostId,
+        hostName: host.hostName,
+        capabilities: {
+          relativePointer: true,
+          textCommit: true,
+          audioPcm16: true,
+          platform: 'macos',
+        },
+        deckSnapshot: { ...DEFAULT_MOBILE_DECK, rearFlipEnabled: true },
+        deckRevision: 1,
+        context: { appId: null, appName: null, profileName: '默认' },
+        contextRevision: 1,
+      }),
+    )
+
+    const flipActivations = sentMessages.filter(
+      (m) => m.type === 'tile.activate' && m.tileId === 'mobile.flip',
+    )
+    expect(flipActivations).toHaveLength(1)
+    expect(flipActivations[0]?.gesture).toBe('tap')
+
+    // Unbound mobile.flip result must stay silent (no error toast / HUD alert)
+    window.__axonkeyNativeOnMessage?.(
+      JSON.stringify({
+        type: 'command.result',
+        requestId: flipActivations[0]?.requestId,
+        ok: false,
+        code: 'unbound_tile',
+        message: '该按键未绑定动作',
+      }),
+    )
+    expect(useMobileStore.getState().hudToast).toBeNull()
+    expect(useMobileStore.getState().errorToast).toBeNull()
+
+    // Toggling flipToRearEnabled off pushes client.capabilities live
+    useMobileStore.getState().updateLocalFeel({ flipToRearEnabled: false })
+    const capMsg = [...sentMessages]
+      .reverse()
+      .find((m) => m.type === 'client.capabilities')
+    expect(capMsg).toEqual({
+      type: 'client.capabilities',
+      sessionId: 'sess-flip',
+      rearFlipEnabled: false,
+    })
+  })
 })
