@@ -113,18 +113,20 @@ internal class XiaomiRearDisplayHostAdapter(
         },
     )
 
-    init {
-        RearFlipRuntime.onPreparingMoveToMain = {
-            activity.runOnUiThread {
-                if (!activity.isDestroyed && webView != null) {
-                    maskWebViewForMainTransition(180L)
-                    dispatchRearDisplayMetricsToWeb(false)
-                    callbacks.emitJs(
-                        "window.__axonkeyNativeOnDisplayModeChanged && window.__axonkeyNativeOnDisplayModeChanged(false, 0);"
-                    )
-                }
+    private val preparingMoveToMainCb: () -> Unit = {
+        activity.runOnUiThread {
+            if (!activity.isDestroyed && webView != null) {
+                maskWebViewForMainTransition(180L)
+                dispatchRearDisplayMetricsToWeb(false)
+                callbacks.emitJs(
+                    "window.__axonkeyNativeOnDisplayModeChanged && window.__axonkeyNativeOnDisplayModeChanged(false, 0);"
+                )
             }
         }
+    }
+
+    init {
+        RearFlipRuntime.onPreparingMoveToMain = preparingMoveToMainCb
     }
 
     override fun createWebView(context: Context): WebView {
@@ -220,7 +222,9 @@ internal class XiaomiRearDisplayHostAdapter(
         syncRearAudioFocus(false)
         mainHandler.removeCallbacks(reassertRearAudioFocusRunnable)
         mainHandler.removeCallbacks(revealWebViewAfterTransitionRunnable)
-        RearFlipRuntime.onPreparingMoveToMain = null
+        if (RearFlipRuntime.onPreparingMoveToMain === preparingMoveToMainCb) {
+            RearFlipRuntime.onPreparingMoveToMain = null
+        }
         rearDisplayController.destroy()
         webView = null
     }

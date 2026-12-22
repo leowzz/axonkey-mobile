@@ -462,7 +462,8 @@ class VoiceCaptureController(
             if (preferRearMic) {
                 if (backMic != null) {
                     val routed = runCatching { candidate.setPreferredDevice(backMic) }.getOrDefault(false)
-                    Log.i(TAG, "Rear mic preferredDevice id=${backMic.id} addr=${backMic.address} ok=$routed")
+                    val addr = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) backMic.address else ""
+                    Log.i(TAG, "Rear mic preferredDevice id=${backMic.id} addr=$addr ok=$routed")
                 }
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     // MIC_DIRECTION_AWAY_FROM_USER points out the back/camera side of the phone.

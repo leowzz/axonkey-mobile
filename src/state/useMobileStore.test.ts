@@ -331,5 +331,18 @@ describe('useMobileStore (LAN Auto-Discovery, Live Telemetry & Contextual Edit S
       sessionId: 'sess-flip',
       rearFlipEnabled: false,
     })
+
+    // Re-enabling flip and then receiving root denial rolls localFeel.flipToRearEnabled back to false
+    useMobileStore.getState().updateLocalFeel({ flipToRearEnabled: true })
+    expect(useMobileStore.getState().localFeel.flipToRearEnabled).toBe(true)
+    window.__axonkeyNativeOnRootAccessChanged?.(false)
+    expect(useMobileStore.getState().hasRootAccess).toBe(false)
+    expect(useMobileStore.getState().localFeel.flipToRearEnabled).toBe(false)
+  })
+
+  it('surfaces native error toasts even before any host connection is initiated', () => {
+    useMobileStore.getState().init()
+    window.__axonkeyNativeOnError?.('未检测到 Root 权限，无法启用后台翻转切屏')
+    expect(useMobileStore.getState().errorToast).toBe('未检测到 Root 权限，无法启用后台翻转切屏')
   })
 })

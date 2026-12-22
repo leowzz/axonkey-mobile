@@ -78,6 +78,22 @@ object RearFlipRuntime {
     private var pendingRearFlipEventId: Long = 0L
     private var pendingRearFlipAtMs: Long = 0L
 
+    private const val PREFS_NAME = "axonkey_rear_flip_prefs"
+    private const val PREF_FLIP_ENABLED = "flip_to_rear_enabled"
+
+    fun readPersistedFlipEnabled(context: Context): Boolean =
+        context.applicationContext
+            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getBoolean(PREF_FLIP_ENABLED, false)
+
+    fun writePersistedFlipEnabled(context: Context, enabled: Boolean) {
+        context.applicationContext
+            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(PREF_FLIP_ENABLED, enabled)
+            .apply()
+    }
+
     fun updateRootAccess(granted: Boolean) {
         val changed = hasRootAccess != granted
         hasRootAccess = granted
@@ -241,7 +257,7 @@ class RearFlipService : Service(), SensorEventListener {
                 syncSensorPowerState()
             }
         }
-        return if (RearFlipRuntime.flipMonitoringEnabled) START_STICKY else START_NOT_STICKY
+        return START_NOT_STICKY
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -295,12 +311,19 @@ class RearFlipService : Service(), SensorEventListener {
         // hand the rear display back to Xiaomi's native SubScreenLauncher.
         moveInFlight = true
         RearFlipRuntime.markTransferring(TRANSFER_GRACE_MS)
-        shellExecutor.execute {
-            dismissRearToSubScreenLauncher()
-            mainHandler.post {
-                moveInFlight = false
-                enteredRearFromBackground = false
+        runCatching {
+            shellExecutor.execute {
+                dismissRearToSubScreenLauncher()
+                mainHandler.post {
+                    moveInFlight = false
+                    enteredRearFromBackground = false
+                    stopIfMonitoringDisabled()
+                }
             }
+        }.onFailure {
+            moveInFlight = false
+            RearFlipRuntime.transferringUntilMs = 0L
+            stopIfMonitoringDisabled()
         }
     }
 
@@ -439,12 +462,22 @@ class RearFlipService : Service(), SensorEventListener {
         }
     }
 
+    private fun stopIfMonitoringDisabled() {
+        if (!moveInFlight && (!RearFlipRuntime.flipMonitoringEnabled || !RearFlipRuntime.hasRootAccess)) {
+            stopSelf()
+        }
+    }
+
     private fun triggerMoveToRear(automatic: Boolean) {
         if (moveInFlight) return
-        if (automatic && isMainScreenLockedOrOff()) return
+        if (automatic && isMainScreenLockedOrOff()) {
+            stopIfMonitoringDisabled()
+            return
+        }
         val rearId = findRearDisplayId()
         if (rearId == INVALID_DISPLAY_ID) {
             if (!automatic) notifyResult(false, true, "未检测到可用背屏")
+            stopIfMonitoringDisabled()
             return
         }
 
@@ -460,31 +493,35 @@ class RearFlipService : Service(), SensorEventListener {
         val wasInForegroundOnMain =
             RearFlipRuntime.isMainActivityResumed && !RearFlipRuntime.isMainActivityOnRear
 
-        shellExecutor.execute {
-            val result = bringPackageToRearDisplay(pkg, rearId, wasInForegroundOnMain)
-            mainHandler.post {
-                moveInFlight = false
-                if (result.ok) {
-                    enteredRearFromBackground = !wasInForegroundOnMain
-                    RearFlipRuntime.markTransferring(600L)
-                    if (automatic) {
-                        val flipEventId = RearFlipRuntime.recordRearFlipTrigger()
-                        RearFlipRuntime.onRearFlipTriggered?.invoke(flipEventId)
+        runCatching {
+            shellExecutor.execute {
+                val result = bringPackageToRearDisplay(pkg, rearId, wasInForegroundOnMain)
+                mainHandler.post {
+                    moveInFlight = false
+                    if (result.ok) {
+                        enteredRearFromBackground = !wasInForegroundOnMain
+                        RearFlipRuntime.markTransferring(600L)
+                        if (automatic) {
+                            val flipEventId = RearFlipRuntime.recordRearFlipTrigger()
+                            RearFlipRuntime.onRearFlipTriggered?.invoke(flipEventId)
+                        }
+                        notifyResult(true, true, null)
+                    } else {
+                        RearFlipRuntime.transferringUntilMs = 0L
+                        if (result.rootUnavailable) {
+                            RearFlipRuntime.updateRootAccess(false)
+                        }
+                        if (!automatic) {
+                            notifyResult(false, true, result.error ?: "切屏失败，请检查 Root 权限")
+                        }
                     }
-                    notifyResult(true, true, null)
-                } else {
-                    RearFlipRuntime.transferringUntilMs = 0L
-                    if (result.rootUnavailable) {
-                        RearFlipRuntime.updateRootAccess(false)
-                    }
-                    if (!automatic) {
-                        notifyResult(false, true, result.error ?: "切屏失败，请检查 Root 权限")
-                    }
-                }
-                if (!RearFlipRuntime.flipMonitoringEnabled || !RearFlipRuntime.hasRootAccess) {
-                    stopSelf()
+                    stopIfMonitoringDisabled()
                 }
             }
+        }.onFailure {
+            moveInFlight = false
+            RearFlipRuntime.transferringUntilMs = 0L
+            stopIfMonitoringDisabled()
         }
     }
 
@@ -504,31 +541,38 @@ class RearFlipService : Service(), SensorEventListener {
             RearFlipRuntime.onPreparingMoveToMain?.invoke()
         }
 
-        shellExecutor.execute {
-            val result = if (dismissRearOnly) {
-                dismissRearToSubScreenLauncher()
-            } else {
-                movePackageToMainDisplay(pkg)
-            }
-            mainHandler.post {
-                moveInFlight = false
-                if (result.ok) {
-                    enteredRearFromBackground = false
-                    RearFlipRuntime.markTransferring(500L)
-                    notifyResult(true, false, null)
+        runCatching {
+            shellExecutor.execute {
+                val result = if (dismissRearOnly) {
+                    dismissRearToSubScreenLauncher()
                 } else {
-                    RearFlipRuntime.transferringUntilMs = 0L
-                    if (result.rootUnavailable) {
-                        RearFlipRuntime.updateRootAccess(false)
-                    }
-                    if (!automatic) {
-                        notifyResult(false, false, result.error ?: "切回主屏失败")
-                    }
+                    movePackageToMainDisplay(pkg)
                 }
-                if (!RearFlipRuntime.flipMonitoringEnabled || !RearFlipRuntime.hasRootAccess) {
-                    stopSelf()
+                mainHandler.post {
+                    moveInFlight = false
+                    if (result.ok) {
+                        enteredRearFromBackground = false
+                        RearFlipRuntime.markTransferring(500L)
+                        notifyResult(true, false, null)
+                    } else {
+                        RearFlipRuntime.transferringUntilMs = 0L
+                        if (result.rootUnavailable) {
+                            RearFlipRuntime.updateRootAccess(false)
+                        }
+                        notifyResult(
+                            false,
+                            false,
+                            if (!automatic) result.error ?: "切回主屏失败" else null,
+                        )
+                    }
+                    stopIfMonitoringDisabled()
                 }
             }
+        }.onFailure {
+            moveInFlight = false
+            RearFlipRuntime.transferringUntilMs = 0L
+            notifyResult(false, false, null)
+            stopIfMonitoringDisabled()
         }
     }
 
@@ -752,9 +796,9 @@ class RearFlipService : Service(), SensorEventListener {
             "am start --display $rearId -n com.xiaomi.subscreencenter/com.xiaomi.subscreencenter.SubScreenLauncher >/dev/null 2>&1"
         val cmd = if (restoreComponent != null) {
             val quotedRestore = shellQuote(restoreComponent)
-            "$dismissRear; " +
-                "(am start --display 0 -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -f 0x10200000 -n $quotedRestore >/dev/null 2>&1 || " +
-                "am start --display 0 -f 0x10020000 -n $quotedRestore >/dev/null 2>&1)"
+            "$dismissRear && " +
+                "((am start --display 0 -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -f 0x10200000 -n $quotedRestore >/dev/null 2>&1 || " +
+                "am start --display 0 -f 0x10020000 -n $quotedRestore >/dev/null 2>&1) || true)"
         } else {
             dismissRear
         }
@@ -783,12 +827,23 @@ class RearFlipService : Service(), SensorEventListener {
             val proc = ProcessBuilder("su", "-c", cmd)
                 .redirectErrorStream(true)
                 .start()
+            var rawOutput = ""
+            val reader = Thread({
+                rawOutput = runCatching {
+                    proc.inputStream.bufferedReader().use { it.readText() }
+                }.getOrDefault("")
+            }, "axonkey-rear-shell-io").apply {
+                isDaemon = true
+                start()
+            }
             val finished = proc.waitFor(4, TimeUnit.SECONDS)
             if (!finished) {
                 proc.destroyForcibly()
+                reader.join(250L)
                 return ShellResult(false, error = "切屏命令超时")
             }
-            val output = proc.inputStream.bufferedReader().use { it.readText() }.trim()
+            reader.join(350L)
+            val output = rawOutput.trim()
             val exitCode = proc.exitValue()
             if (exitCode == 0) {
                 RearFlipRuntime.updateRootAccess(true)
@@ -797,9 +852,10 @@ class RearFlipService : Service(), SensorEventListener {
                 val rootDenied = exitCode == 13 ||
                     exitCode == 126 ||
                     exitCode == 127 ||
-                    output.isEmpty() ||
-                    output.contains("denied", ignoreCase = true) ||
-                    output.contains("not found", ignoreCase = true) ||
+                    output.contains("permission denied", ignoreCase = true) ||
+                    output.contains("access denied", ignoreCase = true) ||
+                    output.contains("not allowed", ignoreCase = true) ||
+                    output.contains("su:", ignoreCase = true) ||
                     output.contains("inaccessible", ignoreCase = true)
                 val hint = if (output.isEmpty()) "请确认已给 Axonkey 授予 Root 权限" else output.take(120)
                 ShellResult(false, output = output, error = hint, rootUnavailable = rootDenied)
@@ -848,7 +904,7 @@ class RearFlipService : Service(), SensorEventListener {
         )
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_launcher_monochrome)
             .setContentTitle("Axonkey 背屏翻转待命")
             .setContentText("任意界面倒扣手机即可在背屏说话")
             .setOngoing(true)
@@ -881,9 +937,9 @@ class RearFlipService : Service(), SensorEventListener {
 
         private val DISPLAY_ID_REGEX = Regex("displayId=(\\d+)")
         private val TASK_ID_REGEX = Regex("taskId=(\\d+):")
-        private val TASK_COMPONENT_REGEX = Regex("taskId=\\d+:\\s+([A-Za-z0-9._]+/[A-Za-z0-9._$]+)")
+        private val TASK_COMPONENT_REGEX = Regex("taskId=\\d+:\\s+([A-Za-z0-9._]+/[A-Za-z0-9._\\$]+)")
         private val SAFE_PACKAGE_REGEX = Regex("^[A-Za-z0-9._]+$")
-        private val SAFE_COMPONENT_REGEX = Regex("^[A-Za-z0-9._]+/[A-Za-z0-9._$]+$")
+        private val SAFE_COMPONENT_REGEX = Regex("^[A-Za-z0-9._]+/[A-Za-z0-9._\\$]+$")
 
         const val ACTION_START = "com.axonkey.mobile.action.START_REAR_FLIP"
         const val ACTION_STOP = "com.axonkey.mobile.action.STOP_REAR_FLIP"

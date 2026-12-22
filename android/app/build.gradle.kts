@@ -15,8 +15,8 @@ val localSigningProps = Properties().apply {
     }
 }
 
-val releaseKeystorePath = System.getenv("ANDROID_KEYSTORE_PATH")?.trim().orEmpty()
-    .ifEmpty { localSigningProps.getProperty("storeFile")?.trim().orEmpty() }
+val envKeystorePath = System.getenv("ANDROID_KEYSTORE_PATH")?.trim().orEmpty()
+val localKeystorePath = localSigningProps.getProperty("storeFile")?.trim().orEmpty()
 val releaseKeystoreB64 = System.getenv("ANDROID_KEYSTORE_BASE64")?.trim().orEmpty()
 val releaseKeystorePass = System.getenv("ANDROID_KEYSTORE_PASSWORD")?.trim().orEmpty()
     .ifEmpty { localSigningProps.getProperty("storePassword")?.trim().orEmpty() }
@@ -26,7 +26,7 @@ val releaseKeyPass = System.getenv("ANDROID_KEY_PASSWORD")?.trim().orEmpty()
     .ifEmpty { localSigningProps.getProperty("keyPassword")?.trim().orEmpty() }
 
 val resolvedKeystoreFile: File? = when {
-    releaseKeystorePath.isNotEmpty() && File(releaseKeystorePath).isFile -> File(releaseKeystorePath)
+    envKeystorePath.isNotEmpty() && File(envKeystorePath).isFile -> File(envKeystorePath)
     releaseKeystoreB64.isNotEmpty() -> {
         val decoded = Base64.getDecoder().decode(releaseKeystoreB64)
         val tmpFile = layout.buildDirectory.file("tmp/signing/release.jks").get().asFile
@@ -34,6 +34,7 @@ val resolvedKeystoreFile: File? = when {
         tmpFile.writeBytes(decoded)
         tmpFile
     }
+    localKeystorePath.isNotEmpty() && File(localKeystorePath).isFile -> File(localKeystorePath)
     else -> null
 }
 

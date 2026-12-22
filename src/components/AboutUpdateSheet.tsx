@@ -192,7 +192,7 @@ export function AboutUpdateSheet() {
           publishedAt: data.published_at || '',
           htmlUrl: data.html_url || MOBILE_REPO_URL,
           apkUrl: apkAsset?.browser_download_url || '',
-          apkName: apkAsset?.name || `axonkey-mobile-${version}.apk`,
+          apkName: apkAsset?.name || '',
           apkSizeBytes: apkAsset?.size ?? 0,
           sha256: '',
         },
@@ -365,14 +365,32 @@ export function AboutUpdateSheet() {
                 )}
               </div>
             ) : (
-              <button
-                type="button"
-                onClick={() => handleStartDownload(checkState.release)}
-                className="ak-primary-solid w-full h-9 rounded-[12px] border font-semibold text-xs inline-flex items-center justify-center gap-1.5"
-              >
-                <Download className="w-3.5 h-3.5" />
-                <span>立即安装更新</span>
-              </button>
+              <div className="space-y-2">
+                {!checkState.release.apkUrl && (
+                  <div className="ak-text-2 text-[11px] leading-relaxed">
+                    当前 Release 暂未提供匹配的
+                    {versionInfo.editionLabel ? ` ${versionInfo.editionLabel} ` : ' '}
+                    安装包，可前往 GitHub Release 页面手动下载。
+                  </div>
+                )}
+                <button
+                  type="button"
+                  onClick={() => handleStartDownload(checkState.release)}
+                  className="ak-primary-solid w-full h-9 rounded-[12px] border font-semibold text-xs inline-flex items-center justify-center gap-1.5"
+                >
+                  {checkState.release.apkUrl ? (
+                    <>
+                      <Download className="w-3.5 h-3.5" />
+                      <span>立即安装更新</span>
+                    </>
+                  ) : (
+                    <>
+                      <ExternalLink className="w-3.5 h-3.5" />
+                      <span>前往 GitHub 查看</span>
+                    </>
+                  )}
+                </button>
+              </div>
             )}
           </div>
         )}

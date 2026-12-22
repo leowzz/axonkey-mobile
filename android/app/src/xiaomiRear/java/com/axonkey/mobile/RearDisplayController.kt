@@ -37,7 +37,7 @@ class RearDisplayController(
     private var rootProbeCompleted = false
 
     @Volatile
-    private var flipEnabled = false
+    private var flipEnabled = RearFlipRuntime.readPersistedFlipEnabled(activity.applicationContext)
 
     @Volatile
     private var lastKnownDisplayId = Display.DEFAULT_DISPLAY
@@ -45,28 +45,43 @@ class RearDisplayController(
     @Volatile
     private var lastKnownRearState = false
 
+    private val displayTransitionDoneCb: (Boolean, Boolean, String?) -> Unit = { ok, toRear, error ->
+        mainHandler.post {
+            if (ok) {
+                syncCurrentDisplay(forceNotify = true)
+                mainHandler.postDelayed({ syncCurrentDisplay() }, 220L)
+                mainHandler.postDelayed({ syncCurrentDisplay() }, 520L)
+            } else if (!toRear) {
+                // Reconcile WebView display mode back to actual display if moveToMain failed
+                // after onPreparingMoveToMain preemptively hid the rear deck.
+                syncCurrentDisplay(forceNotify = true)
+            }
+            onMoveFeedback(ok, toRear, error)
+        }
+    }
+
+    private val rootAccessChangedCb: (Boolean) -> Unit = { hasRoot ->
+        mainHandler.post {
+            if (!hasRoot && flipEnabled) {
+                flipEnabled = false
+                RearFlipRuntime.flipMonitoringEnabled = false
+                RearFlipRuntime.writePersistedFlipEnabled(activity.applicationContext, false)
+            }
+            syncBackgroundService()
+            onRootAccessChanged(hasRoot)
+        }
+    }
+
+    private val rearFlipTriggeredCb: (Long) -> Unit = { eventId ->
+        mainHandler.post { onRearFlipTriggered(eventId) }
+    }
+
     init {
         RearFlipRuntime.mainActivityTaskId = activity.taskId
-        RearFlipRuntime.flipMonitoringEnabled = false
-        RearFlipRuntime.onDisplayTransitionDone = { ok, toRear, error ->
-            mainHandler.post {
-                if (ok) {
-                    syncCurrentDisplay(forceNotify = true)
-                    mainHandler.postDelayed({ syncCurrentDisplay() }, 220L)
-                    mainHandler.postDelayed({ syncCurrentDisplay() }, 520L)
-                }
-                onMoveFeedback(ok, toRear, error)
-            }
-        }
-        RearFlipRuntime.onRootAccessChanged = { hasRoot ->
-            mainHandler.post {
-                syncBackgroundService()
-                onRootAccessChanged(hasRoot)
-            }
-        }
-        RearFlipRuntime.onRearFlipTriggered = { eventId ->
-            mainHandler.post { onRearFlipTriggered(eventId) }
-        }
+        RearFlipRuntime.flipMonitoringEnabled = flipEnabled
+        RearFlipRuntime.onDisplayTransitionDone = displayTransitionDoneCb
+        RearFlipRuntime.onRootAccessChanged = rootAccessChangedCb
+        RearFlipRuntime.onRearFlipTriggered = rearFlipTriggeredCb
     }
 
     fun findRearDisplayId(): Int =
@@ -96,6 +111,7 @@ class RearDisplayController(
         val newlyEnabled = enabled && !flipEnabled
         flipEnabled = enabled
         RearFlipRuntime.flipMonitoringEnabled = enabled
+        RearFlipRuntime.writePersistedFlipEnabled(activity.applicationContext, enabled)
         mainHandler.post {
             if (!enabled) {
                 syncBackgroundService()
@@ -149,9 +165,15 @@ class RearDisplayController(
     fun destroy() {
         RearFlipRuntime.isMainActivityResumed = false
         RearFlipRuntime.isVoiceCapturing = false
-        RearFlipRuntime.onDisplayTransitionDone = null
-        RearFlipRuntime.onRootAccessChanged = null
-        RearFlipRuntime.onRearFlipTriggered = null
+        if (RearFlipRuntime.onDisplayTransitionDone === displayTransitionDoneCb) {
+            RearFlipRuntime.onDisplayTransitionDone = null
+        }
+        if (RearFlipRuntime.onRootAccessChanged === rootAccessChangedCb) {
+            RearFlipRuntime.onRootAccessChanged = null
+        }
+        if (RearFlipRuntime.onRearFlipTriggered === rearFlipTriggeredCb) {
+            RearFlipRuntime.onRearFlipTriggered = null
+        }
         rootProbeExecutor.shutdownNow()
     }
 
@@ -164,12 +186,22 @@ class RearDisplayController(
                     val proc = ProcessBuilder("su", "-c", "id")
                         .redirectErrorStream(true)
                         .start()
+                    var output = ""
+                    val reader = Thread({
+                        output = runCatching {
+                            proc.inputStream.bufferedReader().use { it.readText() }
+                        }.getOrDefault("")
+                    }, "axonkey-root-probe-io").apply {
+                        isDaemon = true
+                        start()
+                    }
                     val finished = proc.waitFor(2500, TimeUnit.MILLISECONDS)
                     if (!finished) {
                         proc.destroyForcibly()
+                        reader.join(200L)
                         false
                     } else {
-                        val output = proc.inputStream.bufferedReader().use { it.readText() }
+                        reader.join(300L)
                         proc.exitValue() == 0 && output.contains("uid=0")
                     }
                 } catch (_: Exception) {
@@ -179,10 +211,16 @@ class RearDisplayController(
                 rootProbeInFlight.set(false)
                 RearFlipRuntime.updateRootAccess(granted)
                 mainHandler.post {
-                    syncBackgroundService()
-                    if (!granted && notifyDeniedOnFailure && flipEnabled) {
-                        onMoveFeedback(false, true, "未检测到 Root 权限，无法启用后台翻转切屏")
+                    if (!granted && flipEnabled) {
+                        flipEnabled = false
+                        RearFlipRuntime.flipMonitoringEnabled = false
+                        RearFlipRuntime.writePersistedFlipEnabled(activity.applicationContext, false)
+                        onRootAccessChanged(false)
+                        if (notifyDeniedOnFailure) {
+                            onMoveFeedback(false, true, "未检测到 Root 权限，无法启用后台翻转切屏")
+                        }
                     }
+                    syncBackgroundService()
                 }
             }
         }.onFailure {
@@ -213,7 +251,7 @@ class RearDisplayController(
     private fun syncBackgroundService() {
         if (flipEnabled && hasRearDisplay() && RearFlipRuntime.hasRootAccess) {
             RearFlipService.startMonitoring(activity.applicationContext)
-        } else {
+        } else if (!RearFlipRuntime.isTransferring()) {
             RearFlipService.stopMonitoring(activity.applicationContext)
         }
     }

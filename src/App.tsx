@@ -243,7 +243,7 @@ export function App() {
     return (
       <div
         className={clsx(
-          'pointer-events-none fixed z-[45] flex flex-col gap-1.5',
+          'pointer-events-none fixed z-[60] flex flex-col gap-1.5',
           isSplitLandscape && !layoutEditing
             ? 'left-[224px] right-3.5 top-[calc(max(var(--ak-inset-top,0px),env(safe-area-inset-top,0px))+10px)]'
             : 'left-3.5 right-3.5 top-[calc(max(var(--ak-inset-top,0px),env(safe-area-inset-top,0px))+48px)]',

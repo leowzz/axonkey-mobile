@@ -745,10 +745,23 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
           }
         }
 
+        window.__axonkeyNativeOnError = (message) => {
+          if (typeof message === 'string' && message.trim()) {
+            scheduleErrorToast(message)
+          }
+        }
+
         window.__axonkeyNativeOnRootAccessChanged = (hasRoot) => {
           const nextRoot = Boolean(hasRoot)
-          if (get().hasRootAccess !== nextRoot) {
+          const cur = get()
+          if (cur.hasRootAccess !== nextRoot) {
             set({ hasRootAccess: nextRoot })
+          }
+          if (!nextRoot && cur.localFeel.flipToRearEnabled) {
+            const merged = { ...cur.localFeel, flipToRearEnabled: false }
+            saveLocalFeelPreferences(merged)
+            set({ localFeel: merged })
+            pendingRearFlipEvent = null
           }
           syncRearFlipCapability(get())
         }
