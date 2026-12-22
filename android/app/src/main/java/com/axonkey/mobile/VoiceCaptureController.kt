@@ -37,7 +37,8 @@ class VoiceCaptureController(
     private val arbiter: OutboundArbiter,
     private val onRequestRecordPermission: () -> Unit,
     private val onVoiceLevel: (Double) -> Unit,
-    private val onVoiceAborted: (String) -> Unit = {}
+    private val onVoiceAborted: (String) -> Unit = {},
+    private val preferRearMicProvider: () -> Boolean = { false }
 ) {
     companion object {
         private const val SAMPLE_RATE_HZ = 16_000
@@ -109,7 +110,7 @@ class VoiceCaptureController(
             return 0.0
         }
 
-        val useRearMic = RearFlipRuntime.isMainActivityOnRear
+        val useRearMic = preferRearMicProvider()
         val recorder = buildAudioRecord(
             bufferSizeBytes = maxOf(minBuf, FRAME_BYTES * 8),
             preferRearMic = useRearMic,
@@ -193,7 +194,7 @@ class VoiceCaptureController(
         if (minBuf <= 0) return false
         val legacyFrameBytes = 640 // 20ms @ 16kHz mono s16le
 
-        val useRearMic = RearFlipRuntime.isMainActivityOnRear
+        val useRearMic = preferRearMicProvider()
         val recorder = buildAudioRecord(
             bufferSizeBytes = maxOf(minBuf, legacyFrameBytes * 4),
             preferRearMic = useRearMic,

@@ -282,7 +282,12 @@ export function LocalFeelSheet() {
               }}
               className="w-full h-11 px-3.5 flex items-center justify-between text-xs"
             >
-              <span className="ak-text-1 font-medium">后台翻转手机自动切背屏</span>
+              <span className="inline-flex items-center gap-1.5 min-w-0">
+                <span className="ak-text-1 font-medium truncate">后台翻转手机自动切背屏</span>
+                <span className="ak-pill ak-text-3 px-1.5 py-0.5 rounded-full text-[10px] border shrink-0">
+                  需 Root
+                </span>
+              </span>
               <span aria-hidden="true" className={switchTrack(localFeel.flipToRearEnabled)}>
                 <span className="w-5 h-5 rounded-full bg-white shadow-xs" />
               </span>

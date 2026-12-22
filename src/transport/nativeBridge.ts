@@ -15,6 +15,8 @@ export interface AppVersionInfo {
   versionName: string
   versionCode: number
   packageName: string
+  releaseChannel?: string
+  editionLabel?: string
 }
 
 export type GithubReleaseCheckResult =
@@ -225,7 +227,7 @@ export const DEFAULT_LOCAL_FEEL: LocalFeelPreferences = {
   hapticsEnabled: true,
   soundEnabled: false,
   keepScreenOn: true,
-  flipToRearEnabled: true,
+  flipToRearEnabled: false,
   voiceTriggerMode: 'toggle',
   preferredDockMode: 'voice',
 }
@@ -707,6 +709,8 @@ export function getNativeAppVersionInfo(): AppVersionInfo {
     versionName: '0.2.4',
     versionCode: 6,
     packageName: 'com.axonkey.mobile',
+    releaseChannel: 'universal',
+    editionLabel: '',
   }
   if (
     typeof window !== 'undefined' &&
@@ -729,6 +733,14 @@ export function getNativeAppVersionInfo(): AppVersionInfo {
           typeof parsed.packageName === 'string' && parsed.packageName.trim()
             ? parsed.packageName.trim()
             : fallback.packageName,
+        releaseChannel:
+          typeof parsed.releaseChannel === 'string' && parsed.releaseChannel.trim()
+            ? parsed.releaseChannel.trim()
+            : fallback.releaseChannel,
+        editionLabel:
+          typeof parsed.editionLabel === 'string'
+            ? parsed.editionLabel.trim()
+            : fallback.editionLabel,
       }
     } catch {
       return fallback

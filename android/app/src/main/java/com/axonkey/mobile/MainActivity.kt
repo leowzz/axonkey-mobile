@@ -7,25 +7,16 @@ import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
 import android.graphics.Color
-import android.graphics.Matrix
 import android.hardware.display.DisplayManager
-import android.media.AudioAttributes
-import android.media.AudioFocusRequest
-import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.os.Handler
-import android.os.Looper
-import android.os.Parcel
-import android.os.SystemClock
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
 import android.provider.Settings
 import android.util.Base64
 import android.view.KeyEvent
-import android.view.MotionEvent
 import android.view.Surface
 import android.view.WindowManager
 import android.webkit.JavascriptInterface
@@ -71,7 +62,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var lanDiscoveryClient: LanDiscoveryClient
     private lateinit var appUpdateInstaller: AppUpdateInstaller
     private lateinit var tactileSoundPlayer: TactileSoundPlayer
-    private lateinit var rearDisplayController: RearDisplayController
+    private lateinit var rearDisplayHost: RearDisplayHostAdapter
     private var displayManager: DisplayManager? = null
 
     private val volumeLock = Any()
@@ -90,42 +81,6 @@ class MainActivity : ComponentActivity() {
     private var heldVolDown: Boolean = false
     private var preferredMainOrientationMode: String = "portrait"
     private var preferredMainKeepScreenOn: Boolean = false
-    private var webViewCreatedDensity: Float = 1f
-    private var wasOnRearDisplay: Boolean = false
-    private val mainHandler = Handler(Looper.getMainLooper())
-    private val revealWebViewAfterTransitionRunnable = Runnable {
-        if (!isDestroyed && ::webView.isInitialized) {
-            webView.alpha = 1f
-        }
-    }
-    private var rearAudioFocusHeld: Boolean = false
-    private var rearAudioFocusRequest: AudioFocusRequest? = null
-    private var rearFocusEnteredAtMs: Long = 0L
-    private var rearFocusReassertCount: Int = 0
-    private val rearAudioFocusListener = AudioManager.OnAudioFocusChangeListener { change ->
-        if (
-            rearAudioFocusHeld &&
-            (change == AudioManager.AUDIOFOCUS_LOSS || change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) &&
-            rearFocusReassertCount < 2 &&
-            SystemClock.elapsedRealtime() - rearFocusEnteredAtMs < 800L
-        ) {
-            rearFocusReassertCount += 1
-            mainHandler.removeCallbacks(reassertRearAudioFocusRunnable)
-            mainHandler.postDelayed(reassertRearAudioFocusRunnable, 140L)
-        }
-    }
-    private val reassertRearAudioFocusRunnable = Runnable {
-        if (
-            !isDestroyed &&
-            isActivityResumed &&
-            ::rearDisplayController.isInitialized &&
-            rearDisplayController.isOnRearDisplay()
-        ) {
-            requestRearAudioFocusNow()
-        }
-    }
-    @Volatile
-    private var qrScannerOpen: Boolean = false
     @Volatile
     private var latestInsetsJs: String = ""
 
@@ -144,15 +99,16 @@ class MainActivity : ComponentActivity() {
             if (::gyroController.isInitialized) {
                 gyroController.setDisplayRotation(currentDisplayRotation())
             }
-            if (::rearDisplayController.isInitialized) {
-                rearDisplayController.syncCurrentDisplay()
+            if (::rearDisplayHost.isInitialized) {
+                rearDisplayHost.onDisplayChanged()
             }
         }
     }
 
     private val qrScanLauncher = registerForActivityResult(ScanContract()) { result ->
-        qrScannerOpen = false
-        RearFlipRuntime.qrScannerOpen = false
+        if (::rearDisplayHost.isInitialized) {
+            rearDisplayHost.onQrScannerOpenChanged(false)
+        }
         val raw = result.contents
         if (!raw.isNullOrBlank()) {
             val quoted = JSONObject.quote(raw)
@@ -198,6 +154,29 @@ class MainActivity : ComponentActivity() {
             dm.registerDisplayListener(displayListener, null)
         }
 
+        rearDisplayHost = createRearDisplayHostAdapter(
+            activity = this,
+            callbacks = object : RearDisplayHostCallbacks {
+                override fun emitJs(script: String) = this@MainActivity.emitJs(script)
+
+                override fun performHaptic(kind: String) = this@MainActivity.performHaptic(kind)
+
+                override fun isActivityResumed(): Boolean = synchronized(volumeLock) { isActivityResumed }
+
+                override fun applyOrientationSystemBars(config: Configuration) =
+                    this@MainActivity.applyOrientationSystemBars(config)
+
+                override fun resolvePreferredMainOrientation(): Int =
+                    resolveRequestedOrientation(preferredMainOrientationMode)
+
+                override fun getPreferredMainKeepScreenOn(): Boolean = preferredMainKeepScreenOn
+
+                override fun updateLatestInsetsJs(script: String) {
+                    latestInsetsJs = script
+                }
+            }
+        )
+
         voiceController = VoiceCaptureController(
             context = this,
             arbiter = arbiter,
@@ -209,15 +188,16 @@ class MainActivity : ComponentActivity() {
                 }
             },
             onVoiceLevel = { level ->
-                RearFlipRuntime.isVoiceCapturing = voiceController.isCapturing()
+                rearDisplayHost.onVoiceCapturingChanged(voiceController.isCapturing())
                 val formatted = String.format(Locale.US, "%.4f", level.coerceIn(0.0, 1.0))
                 emitJs("window.__axonkeyNativeOnVoiceLevel && window.__axonkeyNativeOnVoiceLevel($formatted);")
             },
             onVoiceAborted = { reason ->
-                RearFlipRuntime.isVoiceCapturing = false
+                rearDisplayHost.onVoiceCapturingChanged(false)
                 val quoted = JSONObject.quote(reason)
                 emitJs("window.__axonkeyNativeOnVoiceAborted && window.__axonkeyNativeOnVoiceAborted($quoted);")
-            }
+            },
+            preferRearMicProvider = { rearDisplayHost.shouldPreferRearMic() }
         )
 
         lanDiscoveryClient = LanDiscoveryClient(
@@ -229,50 +209,6 @@ class MainActivity : ComponentActivity() {
         )
 
         tactileSoundPlayer = TactileSoundPlayer(this)
-
-        rearDisplayController = RearDisplayController(
-            activity = this,
-            onDisplayModeChanged = { isRear, displayId ->
-                runOnUiThread {
-                    if (!isDestroyed) {
-                        applyDisplayModeWindowConfig(isRear)
-                        emitJs("window.__axonkeyNativeOnDisplayModeChanged && window.__axonkeyNativeOnDisplayModeChanged($isRear, $displayId);")
-                    }
-                }
-            },
-            onMoveFeedback = { ok, _, errorMessage ->
-                if (ok) {
-                    performHaptic("tap")
-                } else if (!errorMessage.isNullOrBlank()) {
-                    performHaptic("error")
-                    val quoted = JSONObject.quote(errorMessage)
-                    emitJs("window.__axonkeyNativeOnError && window.__axonkeyNativeOnError($quoted);")
-                }
-            },
-            onRootAccessChanged = { hasRoot ->
-                runOnUiThread {
-                    if (!isDestroyed) {
-                        emitJs("window.__axonkeyNativeOnRootAccessChanged && window.__axonkeyNativeOnRootAccessChanged($hasRoot);")
-                    }
-                }
-            },
-            onRearFlipTriggered = { eventId ->
-                runOnUiThread {
-                    if (!isDestroyed) {
-                        emitJs("window.__axonkeyNativeOnRearFlipTriggered && window.__axonkeyNativeOnRearFlipTriggered($eventId);")
-                    }
-                }
-            }
-        )
-        RearFlipRuntime.onPreparingMoveToMain = {
-            runOnUiThread {
-                if (!isDestroyed && ::webView.isInitialized) {
-                    maskWebViewForMainTransition(180L)
-                    dispatchRearDisplayMetricsToWeb(false)
-                    emitJs("window.__axonkeyNativeOnDisplayModeChanged && window.__axonkeyNativeOnDisplayModeChanged(false, 0);")
-                }
-            }
-        }
 
         appUpdateInstaller = AppUpdateInstaller(
             context = this,
@@ -316,32 +252,7 @@ class MainActivity : ComponentActivity() {
             .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(this))
             .build()
 
-        webViewCreatedDensity = resources.displayMetrics.density.coerceAtLeast(1f)
-        webView = object : WebView(this) {
-            private val touchScaleMatrix = Matrix()
-
-            override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
-                // Chromium WebView keeps its creation-display raster density (e.g. 3.25x on 520dpi)
-                // when moved to a lower-DPI rear display (e.g. 2.8125x on 450dpi), while its touch
-                // hit-tester divides raw pointer coords by the current display density. Scale touch
-                // coordinates by (currentDensity / createdDensity) so touch hits match painted pixels 1:1.
-                val isRear =
-                    ::rearDisplayController.isInitialized && rearDisplayController.isOnRearDisplay()
-                val curDensity = resources.displayMetrics.density.coerceAtLeast(1f)
-                if (isRear && webViewCreatedDensity > curDensity + 0.01f) {
-                    val ratio = curDensity / webViewCreatedDensity
-                    val scaled = MotionEvent.obtain(ev)
-                    return try {
-                        touchScaleMatrix.setScale(ratio, ratio)
-                        scaled.transform(touchScaleMatrix)
-                        super.dispatchTouchEvent(scaled)
-                    } finally {
-                        scaled.recycle()
-                    }
-                }
-                return super.dispatchTouchEvent(ev)
-            }
-        }.apply {
+        webView = rearDisplayHost.createWebView(this).apply {
             importantForAccessibility = android.view.View.IMPORTANT_FOR_ACCESSIBILITY_YES
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
@@ -359,11 +270,8 @@ class MainActivity : ComponentActivity() {
                     if (script.isNotEmpty()) {
                         emitJs(script)
                     }
-                    if (::rearDisplayController.isInitialized) {
-                        val isRear = rearDisplayController.isOnRearDisplay()
-                        val displayId = rearDisplayController.currentDisplayId()
-                        dispatchRearDisplayMetricsToWeb(isRear)
-                        emitJs("window.__axonkeyNativeOnDisplayModeChanged && window.__axonkeyNativeOnDisplayModeChanged($isRear, $displayId);")
+                    if (::rearDisplayHost.isInitialized) {
+                        rearDisplayHost.onPageFinished()
                     }
                 }
             }
@@ -384,37 +292,22 @@ class MainActivity : ComponentActivity() {
         }
 
         setContentView(webView)
-        webView.addOnLayoutChangeListener { view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
-            val w = right - left
-            val h = bottom - top
-            val sizeChanged = w != (oldRight - oldLeft) || h != (oldBottom - oldTop)
-            val isRear = ::rearDisplayController.isInitialized && rearDisplayController.isOnRearDisplay()
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                view.systemGestureExclusionRects = if (isRear && w > 0 && h > 0) {
-                    listOf(android.graphics.Rect(0, 0, w, h))
-                } else {
-                    emptyList()
-                }
-            }
-            if (sizeChanged && isRear) {
-                dispatchRearDisplayMetricsToWeb(true)
-            }
-        }
+        rearDisplayHost.attachWebView(webView)
         ViewCompat.setOnApplyWindowInsetsListener(webView) { _, windowInsets ->
             dispatchSafeInsetsToWeb(windowInsets)
             windowInsets
         }
         onBackPressedDispatcher.addCallback(this, webBackCallback)
         applyWindowSystemBarTheme(resolveSystemNightMode(resources.configuration))
-        applyMiuiDisableSubscreenDoubleTapFlag()
-        applyDisplayModeWindowConfig(rearDisplayController.isOnRearDisplay())
+        applyOrientationSystemBars(resources.configuration)
+        rearDisplayHost.onCreateComplete()
         webView.loadUrl("https://appassets.androidplatform.net/assets/web/index.html")
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
-        if (::rearDisplayController.isInitialized) {
-            rearDisplayController.syncCurrentDisplay()
+        if (::rearDisplayHost.isInitialized) {
+            rearDisplayHost.onConfigurationChanged(newConfig)
         }
         applyOrientationSystemBars(newConfig)
         if (::webView.isInitialized) {
@@ -430,8 +323,8 @@ class MainActivity : ComponentActivity() {
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         if (hasFocus) {
-            if (::rearDisplayController.isInitialized) {
-                rearDisplayController.syncCurrentDisplay()
+            if (::rearDisplayHost.isInitialized) {
+                rearDisplayHost.onWindowFocusChanged(true)
             }
             applyOrientationSystemBars(resources.configuration)
             if (::webView.isInitialized) {
@@ -554,236 +447,6 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun maskWebViewForMainTransition(revealDelayMs: Long) {
-        if (!::webView.isInitialized) return
-        mainHandler.removeCallbacks(revealWebViewAfterTransitionRunnable)
-        webView.alpha = 0f
-        mainHandler.postDelayed(revealWebViewAfterTransitionRunnable, revealDelayMs)
-    }
-
-    private fun applyDisplayModeWindowConfig(isRear: Boolean) {
-        val leavingRearToMain = wasOnRearDisplay && !isRear
-        wasOnRearDisplay = isRear
-
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
-            setShowWhenLocked(false)
-            setTurnScreenOn(isRear)
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            // Prevent WindowManager from caching a 904x572 rear-display TaskSnapshot that would
-            // flash as a small rear window when the task returns to display 0.
-            setRecentsScreenshotEnabled(!isRear)
-        }
-        if (isRear) {
-            mainHandler.removeCallbacks(revealWebViewAfterTransitionRunnable)
-            if (::webView.isInitialized) {
-                webView.alpha = 1f
-            }
-            requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-            window.attributes = window.attributes.apply { preferredRefreshRate = 60f }
-        } else {
-            if (leavingRearToMain) {
-                maskWebViewForMainTransition(110L)
-            }
-            requestedOrientation = resolveRequestedOrientation(preferredMainOrientationMode)
-            window.attributes = window.attributes.apply { preferredRefreshRate = 0f }
-            if (preferredMainKeepScreenOn) {
-                window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-            } else {
-                window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-            }
-        }
-        applyMiuiDisableSubscreenDoubleTapFlag()
-        syncRearAudioFocus(isRear && isActivityResumed)
-        applyOrientationSystemBars(resources.configuration)
-        dispatchRearDisplayMetricsToWeb(isRear)
-        if (::webView.isInitialized) {
-            webView.post {
-                if (!isDestroyed) {
-                    applyOrientationSystemBars(resources.configuration)
-                    dispatchRearDisplayMetricsToWeb(isRear)
-                    ViewCompat.requestApplyInsets(webView)
-                    webView.requestLayout()
-                }
-            }
-        }
-    }
-
-    private fun dispatchRearDisplayMetricsToWeb(isRear: Boolean) {
-        if (!isRear) {
-            emitJs(
-                "(function(){var r=document.documentElement.style;" +
-                    "r.removeProperty('--ak-rear-w-px');r.removeProperty('--ak-rear-h-px');" +
-                    "r.removeProperty('--ak-rear-cutout-left-px');r.removeProperty('--ak-rear-cutout-top-px');" +
-                    "r.removeProperty('--ak-rear-cutout-right-px');r.removeProperty('--ak-rear-cutout-bottom-px');" +
-                    "window.__axonkeyRearPhysicalMetrics=null;" +
-                    "window.dispatchEvent(new Event('axonkey-rear-metrics'));" +
-                    "})();"
-            )
-            return
-        }
-
-        val currentDisplay = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            runCatching { display }.getOrNull()
-        } else {
-            @Suppress("DEPRECATION")
-            runCatching { windowManager.defaultDisplay }.getOrNull()
-        }
-        val mode = currentDisplay?.mode
-        val viewW = if (::webView.isInitialized && webView.width > 0) webView.width else 0
-        val viewH = if (::webView.isInitialized && webView.height > 0) webView.height else 0
-        val widthPx = viewW.takeIf { it > 0 }
-            ?: (mode?.physicalWidth ?: 0).takeIf { it > 0 }
-            ?: resources.displayMetrics.widthPixels.coerceAtLeast(1)
-        val heightPx = viewH.takeIf { it > 0 }
-            ?: (mode?.physicalHeight ?: 0).takeIf { it > 0 }
-            ?: resources.displayMetrics.heightPixels.coerceAtLeast(1)
-        val currentDensity = resources.displayMetrics.density.coerceAtLeast(1f)
-        // Chromium WebView retains its creation-display raster density when reparented across
-        // different-DPI displays without recreating the Activity.
-        val renderScale = maxOf(webViewCreatedDensity, currentDensity)
-        var cutoutLeft = 0
-        var cutoutTop = 0
-        var cutoutRight = 0
-        var cutoutBottom = 0
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val cutout = runCatching { currentDisplay?.cutout }.getOrNull()
-            if (cutout != null) {
-                cutoutLeft = cutout.safeInsetLeft
-                cutoutTop = cutout.safeInsetTop
-                cutoutRight = cutout.safeInsetRight
-                cutoutBottom = cutout.safeInsetBottom
-            }
-        }
-
-        // Keep modest safe margins on Xiaomi HyperOS subscreen so buttons stay clear of edge
-        // swipe strips without creating oversized dead black zones around Delete / Send.
-        val isXiaomiRear = Build.MANUFACTURER.equals("Xiaomi", ignoreCase = true) &&
-            widthPx > heightPx && heightPx <= 720
-        val gestureBottomPx = if (isXiaomiRear) 56 else 0
-        val gestureRightPx = if (isXiaomiRear) 38 else 0
-
-        val payload = JSONObject()
-            .put("widthPx", widthPx)
-            .put("heightPx", heightPx)
-            .put("renderScale", renderScale.toDouble())
-            .put("cutoutLeftPx", cutoutLeft)
-            .put("cutoutTopPx", cutoutTop)
-            .put("cutoutRightPx", cutoutRight)
-            .put("cutoutBottomPx", cutoutBottom)
-            .put("gestureBottomPx", gestureBottomPx)
-            .put("gestureRightPx", gestureRightPx)
-            .toString()
-
-        emitJs(
-            "(function(){window.__axonkeyRearPhysicalMetrics=$payload;" +
-                "window.dispatchEvent(new Event('axonkey-rear-metrics'));})();"
-        )
-    }
-
-    /**
-     * Disables Xiaomi HyperOS `MiuiSubscreenDoubleTapGesture` (double-tap rear display to sleep)
-     * for this Activity window by setting `WindowManager.LayoutParams.miuiFlags |= 0x100`
-     * (`MIUI_FLAG_DISABLE_SUBSCREEN_DOUBLE_TAP`). Uses a self-verifying Parcel round-trip so no
-     * hidden-API reflection is needed and non-Xiaomi devices cleanly no-op.
-     */
-    private fun applyMiuiDisableSubscreenDoubleTapFlag() {
-        val attrs = window.attributes ?: return
-        val parcel = Parcel.obtain()
-        try {
-            // Verify HyperOS LayoutParams parcel prefix first using sentinel values:
-            // [0]=width [4]=height [8]=x [12]=y [16]=type [20]=flags
-            // [24]=extraFlags [28]=miuiFlags [32]=miuiAlwaysDisplayInCutout
-            // [36]=privateFlags [40]=softInputMode
-            val probe = WindowManager.LayoutParams().apply {
-                flags = 0x5A1B2C3D
-                softInputMode = 0x4E5F6071
-            }
-            probe.writeToParcel(parcel, 0)
-            val probeSize = parcel.dataSize()
-            if (probeSize < 48) return
-            parcel.setDataPosition(20)
-            val probeFlags = parcel.readInt()
-            parcel.setDataPosition(40)
-            val probeSoftInput = parcel.readInt()
-            if (probeFlags != 0x5A1B2C3D || probeSoftInput != 0x4E5F6071) return
-
-            parcel.setDataSize(0)
-            parcel.setDataPosition(0)
-            attrs.writeToParcel(parcel, 0)
-            val origSize = parcel.dataSize()
-            if (origSize < 48) return
-            parcel.setDataPosition(20)
-            val actualFlags = parcel.readInt()
-            parcel.setDataPosition(40)
-            val actualSoftInput = parcel.readInt()
-            if (actualFlags != attrs.flags || actualSoftInput != attrs.softInputMode) return
-
-            parcel.setDataPosition(28)
-            val currentMiuiFlags = parcel.readInt()
-            val nextMiuiFlags = currentMiuiFlags or MIUI_FLAG_DISABLE_SUBSCREEN_DOUBLE_TAP
-            if (nextMiuiFlags == currentMiuiFlags) return
-
-            parcel.setDataPosition(28)
-            parcel.writeInt(nextMiuiFlags)
-            parcel.setDataSize(origSize)
-            parcel.setDataPosition(0)
-            val updated = WindowManager.LayoutParams.CREATOR.createFromParcel(parcel)
-            window.attributes = updated
-        } catch (_: Exception) {
-            // Non-Xiaomi or changed ROM layout: safely ignore.
-        } finally {
-            parcel.recycle()
-        }
-    }
-
-    private fun syncRearAudioFocus(active: Boolean) {
-        if (active) {
-            if (!rearAudioFocusHeld) {
-                rearAudioFocusHeld = true
-                rearFocusEnteredAtMs = SystemClock.elapsedRealtime()
-                rearFocusReassertCount = 0
-                requestRearAudioFocusNow()
-                // Re-assert once after display transition settles in case the main-screen media
-                // app briefly received onResume() and reclaimed audio focus.
-                mainHandler.removeCallbacks(reassertRearAudioFocusRunnable)
-                mainHandler.postDelayed(reassertRearAudioFocusRunnable, 180L)
-            }
-        } else {
-            mainHandler.removeCallbacks(reassertRearAudioFocusRunnable)
-            if (rearAudioFocusHeld) {
-                rearAudioFocusHeld = false
-                abandonRearAudioFocusNow()
-            }
-        }
-    }
-
-    private fun requestRearAudioFocusNow() {
-        val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
-        runCatching {
-            val req = rearAudioFocusRequest ?: AudioFocusRequest.Builder(
-                AudioManager.AUDIOFOCUS_GAIN
-            )
-                .setAudioAttributes(
-                    AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_MEDIA)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                        .build()
-                )
-                .setOnAudioFocusChangeListener(rearAudioFocusListener, mainHandler)
-                .build()
-                .also { rearAudioFocusRequest = it }
-            am.requestAudioFocus(req)
-        }
-    }
-
-    private fun abandonRearAudioFocusNow() {
-        val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
-        val req = rearAudioFocusRequest ?: return
-        runCatching { am.abandonAudioFocusRequest(req) }
-    }
-
     private fun resolveRequestedOrientation(mode: String): Int {
         return when (mode) {
             "landscape" -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
@@ -793,14 +456,14 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun applyOrientationSystemBars(config: Configuration = resources.configuration) {
-        val isRear = ::rearDisplayController.isInitialized && rearDisplayController.isOnRearDisplay()
+        if (::rearDisplayHost.isInitialized && rearDisplayHost.handleOrientationSystemBars(config)) {
+            return
+        }
         val isLandscape = config.orientation == Configuration.ORIENTATION_LANDSCAPE
         WindowCompat.getInsetsController(window, window.decorView).apply {
             systemBarsBehavior =
                 WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-            if (isRear) {
-                hide(WindowInsetsCompat.Type.systemBars())
-            } else if (isLandscape) {
+            if (isLandscape) {
                 hide(WindowInsetsCompat.Type.statusBars())
                 show(WindowInsetsCompat.Type.navigationBars())
             } else {
@@ -810,22 +473,9 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun dispatchSafeInsetsToWeb(windowInsets: WindowInsetsCompat) {
-        val isRear = ::rearDisplayController.isInitialized && rearDisplayController.isOnRearDisplay()
-        if (isRear) {
-            // On the rear display, ignore stale primary-screen status/nav bar insets and
-            // deliver exact physical display + cutout metrics instead.
-            dispatchRearDisplayMetricsToWeb(true)
-            val script =
-                "(function(){var r=document.documentElement.style;" +
-                    "r.setProperty('--ak-inset-top','0px');" +
-                    "r.setProperty('--ak-inset-right','0px');" +
-                    "r.setProperty('--ak-inset-bottom','0px');" +
-                    "r.setProperty('--ak-inset-left','0px');})();"
-            latestInsetsJs = script
-            emitJs(script)
+        if (::rearDisplayHost.isInitialized && rearDisplayHost.handleSafeInsets(windowInsets)) {
             return
         }
-
         val density = resources.displayMetrics.density.coerceAtLeast(1f)
         val mask = WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
         val vis = windowInsets.getInsets(mask)
@@ -861,14 +511,7 @@ class MainActivity : ComponentActivity() {
         super.onPause()
         arbiter.discardPendingPointerDelta()
         gyroController.onPause()
-        val transferring =
-            ::rearDisplayController.isInitialized && rearDisplayController.isDisplayTransferring()
-        if (::rearDisplayController.isInitialized) {
-            rearDisplayController.onPause()
-        }
-        // Always release rear audio focus on pause so dismissing behind SubScreenLauncher never
-        // leaks focus; moving onto the rear display immediately re-acquires it in onResume().
-        syncRearAudioFocus(false)
+        val transferring = ::rearDisplayHost.isInitialized && rearDisplayHost.onPause()
         if (!transferring) {
             voiceController.onPause()
             emitJs("window.__axonkeyNativeOnLifecycle && window.__axonkeyNativeOnLifecycle('paused');")
@@ -880,9 +523,8 @@ class MainActivity : ComponentActivity() {
         synchronized(volumeLock) {
             isActivityResumed = true
         }
-        if (::rearDisplayController.isInitialized) {
-            rearDisplayController.onResume()
-            syncRearAudioFocus(rearDisplayController.isOnRearDisplay())
+        if (::rearDisplayHost.isInitialized) {
+            rearDisplayHost.onResume()
         }
         applyOrientationSystemBars(resources.configuration)
         if (::webView.isInitialized) {
@@ -894,14 +536,10 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
-        syncRearAudioFocus(false)
-        mainHandler.removeCallbacks(reassertRearAudioFocusRunnable)
-        mainHandler.removeCallbacks(revealWebViewAfterTransitionRunnable)
-        RearFlipRuntime.onPreparingMoveToMain = null
         displayManager?.unregisterDisplayListener(displayListener)
         displayManager = null
-        if (::rearDisplayController.isInitialized) {
-            rearDisplayController.destroy()
+        if (::rearDisplayHost.isInitialized) {
+            rearDisplayHost.onDestroy()
         }
         voiceController.onSocketClosedOrFailed()
         gyroController.destroy()
@@ -1121,13 +759,13 @@ class MainActivity : ComponentActivity() {
         fun setKeepScreenOn(enabled: Boolean) {
             runOnUiThread {
                 preferredMainKeepScreenOn = enabled
-                val isRear =
-                    ::rearDisplayController.isInitialized && rearDisplayController.isOnRearDisplay()
-                if (enabled || isRear) {
-                    window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                val effective = if (::rearDisplayHost.isInitialized) {
+                    rearDisplayHost.resolveKeepScreenOn(enabled)
                 } else {
-                    window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                    enabled
                 }
+                if (effective) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             }
         }
 
@@ -1155,8 +793,9 @@ class MainActivity : ComponentActivity() {
         @JavascriptInterface
         fun openQrScanner() {
             runOnUiThread {
-                qrScannerOpen = true
-                RearFlipRuntime.qrScannerOpen = true
+                if (::rearDisplayHost.isInitialized) {
+                    rearDisplayHost.onQrScannerOpenChanged(true)
+                }
                 val options = ScanOptions().apply {
                     setDesiredBarcodeFormats(ScanOptions.QR_CODE)
                     setPrompt("扫描桌面端 Axonkey 配对二维码")
@@ -1164,7 +803,11 @@ class MainActivity : ComponentActivity() {
                     setOrientationLocked(true)
                     setBarcodeImageEnabled(false)
                 }
-                qrScanLauncher.launch(options)
+                runCatching { qrScanLauncher.launch(options) }.onFailure {
+                    if (::rearDisplayHost.isInitialized) {
+                        rearDisplayHost.onQrScannerOpenChanged(false)
+                    }
+                }
             }
         }
 
@@ -1346,12 +989,11 @@ class MainActivity : ComponentActivity() {
             runOnUiThread {
                 if (isDestroyed) return@runOnUiThread
                 preferredMainOrientationMode = normalized
-                val isRear =
-                    ::rearDisplayController.isInitialized && rearDisplayController.isOnRearDisplay()
-                requestedOrientation = if (isRear) {
-                    ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                val mainOrientation = resolveRequestedOrientation(normalized)
+                requestedOrientation = if (::rearDisplayHost.isInitialized) {
+                    rearDisplayHost.resolveScreenOrientation(mainOrientation)
                 } else {
-                    resolveRequestedOrientation(normalized)
+                    mainOrientation
                 }
                 applyOrientationSystemBars(resources.configuration)
                 if (::webView.isInitialized) {
@@ -1368,36 +1010,36 @@ class MainActivity : ComponentActivity() {
 
         @JavascriptInterface
         fun hasRearDisplay(): Boolean =
-            ::rearDisplayController.isInitialized && rearDisplayController.hasRearDisplay()
+            ::rearDisplayHost.isInitialized && rearDisplayHost.hasRearDisplay()
 
         @JavascriptInterface
         fun hasRootAccess(): Boolean =
-            ::rearDisplayController.isInitialized && rearDisplayController.hasRootAccess()
+            ::rearDisplayHost.isInitialized && rearDisplayHost.hasRootAccess()
 
         @JavascriptInterface
         fun consumePendingRearFlipEventId(): Long =
-            if (::rearDisplayController.isInitialized) {
-                rearDisplayController.consumePendingRearFlipEventId()
+            if (::rearDisplayHost.isInitialized) {
+                rearDisplayHost.consumePendingRearFlipEventId()
             } else {
                 0L
             }
 
         @JavascriptInterface
         fun isOnRearDisplay(): Boolean =
-            ::rearDisplayController.isInitialized && rearDisplayController.isOnRearDisplay()
+            ::rearDisplayHost.isInitialized && rearDisplayHost.isOnRearDisplay()
 
         @JavascriptInterface
         fun moveToRearDisplay(): Boolean =
-            ::rearDisplayController.isInitialized && rearDisplayController.moveToRearDisplay(automatic = false)
+            ::rearDisplayHost.isInitialized && rearDisplayHost.moveToRearDisplay()
 
         @JavascriptInterface
         fun moveToMainDisplay(): Boolean =
-            ::rearDisplayController.isInitialized && rearDisplayController.moveToMainDisplay(automatic = false)
+            ::rearDisplayHost.isInitialized && rearDisplayHost.moveToMainDisplay()
 
         @JavascriptInterface
         fun setFlipToRearEnabled(enabled: Boolean) {
-            if (::rearDisplayController.isInitialized) {
-                rearDisplayController.setFlipToRearEnabled(enabled)
+            if (::rearDisplayHost.isInitialized) {
+                rearDisplayHost.setFlipToRearEnabled(enabled)
             }
         }
 
@@ -1438,20 +1080,26 @@ class MainActivity : ComponentActivity() {
         @JavascriptInterface
         fun startVoiceStream(requestId: String): Double {
             val streamId = voiceController.startVoiceStream(requestId)
-            RearFlipRuntime.isVoiceCapturing = streamId > 0.0 || voiceController.isCapturing()
+            if (::rearDisplayHost.isInitialized) {
+                rearDisplayHost.onVoiceCapturingChanged(streamId > 0.0 || voiceController.isCapturing())
+            }
             return streamId
         }
 
         @JavascriptInterface
         fun stopVoiceStream(streamId: Double, requestId: String) {
             voiceController.stopVoiceStream(streamId, requestId)
-            RearFlipRuntime.isVoiceCapturing = false
+            if (::rearDisplayHost.isInitialized) {
+                rearDisplayHost.onVoiceCapturingChanged(false)
+            }
         }
 
         @JavascriptInterface
         fun cancelVoiceStream(streamId: Double, reason: String) {
             voiceController.cancelVoiceStream(streamId, reason)
-            RearFlipRuntime.isVoiceCapturing = false
+            if (::rearDisplayHost.isInitialized) {
+                rearDisplayHost.onVoiceCapturingChanged(false)
+            }
         }
 
         @JavascriptInterface
@@ -1483,10 +1131,6 @@ class MainActivity : ComponentActivity() {
                 prefs.edit().putString("hosts", "[]").apply()
             }
         }
-    }
-
-    companion object {
-        private const val MIUI_FLAG_DISABLE_SUBSCREEN_DOUBLE_TAP = 0x100
     }
 }
 

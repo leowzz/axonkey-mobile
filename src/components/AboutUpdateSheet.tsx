@@ -159,7 +159,19 @@ export function AboutUpdateSheet() {
       }
       const tagName = data.tag_name ?? ''
       const version = tagName.replace(/^v/i, '')
-      const apkAsset = data.assets?.find((a) => a.name?.toLowerCase().endsWith('.apk'))
+      const channel = (versionInfo.releaseChannel || 'universal').toLowerCase()
+      const apkAssets = (data.assets ?? []).filter((a) => a.name?.toLowerCase().endsWith('.apk'))
+      const apkAsset =
+        apkAssets.find((a) => {
+          const lower = a.name?.toLowerCase() ?? ''
+          return lower.endsWith(`_${channel}.apk`) || lower.endsWith(`-${channel}.apk`)
+        }) ??
+        (channel === 'universal'
+          ? apkAssets.find((a) => {
+              const lower = a.name?.toLowerCase() ?? ''
+              return !lower.includes('xiaomi') && !lower.includes('rear')
+            })
+          : undefined)
 
       if (!version || compareSemver(versionInfo.versionName, version) >= 0) {
         setCheckState({
@@ -227,7 +239,10 @@ export function AboutUpdateSheet() {
         <div className="flex items-center justify-between gap-3">
           <div className="min-w-0">
             <div className="ak-text-1 text-sm font-semibold truncate">Axonkey Mobile</div>
-            <div className="ak-text-2 text-xs font-mono mt-0.5">v{versionInfo.versionName}</div>
+            <div className="ak-text-2 text-xs font-mono mt-0.5">
+              v{versionInfo.versionName}
+              {versionInfo.editionLabel ? ` · ${versionInfo.editionLabel}` : ''}
+            </div>
           </div>
 
           <button

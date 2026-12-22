@@ -13,9 +13,9 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Activity-scoped coordinator for rear display detection and state synchronization.
+ * Activity-scoped coordinator for Xiaomi rear display detection and state synchronization.
  * Background flip monitoring and root display migration are delegated to [RearFlipService]
- * so flipping the phone works seamlessly even when Axonkey Mobile is in the background.
+ * only after the user explicitly enables auto-flip and root access is verified.
  */
 class RearDisplayController(
     private val activity: Activity,
@@ -37,7 +37,7 @@ class RearDisplayController(
     private var rootProbeCompleted = false
 
     @Volatile
-    private var flipEnabled = true
+    private var flipEnabled = false
 
     @Volatile
     private var lastKnownDisplayId = Display.DEFAULT_DISPLAY
@@ -47,6 +47,7 @@ class RearDisplayController(
 
     init {
         RearFlipRuntime.mainActivityTaskId = activity.taskId
+        RearFlipRuntime.flipMonitoringEnabled = false
         RearFlipRuntime.onDisplayTransitionDone = { ok, toRear, error ->
             mainHandler.post {
                 if (ok) {
@@ -58,28 +59,21 @@ class RearDisplayController(
             }
         }
         RearFlipRuntime.onRootAccessChanged = { hasRoot ->
-            mainHandler.post { onRootAccessChanged(hasRoot) }
+            mainHandler.post {
+                syncBackgroundService()
+                onRootAccessChanged(hasRoot)
+            }
         }
         RearFlipRuntime.onRearFlipTriggered = { eventId ->
             mainHandler.post { onRearFlipTriggered(eventId) }
         }
     }
 
-    fun findRearDisplayId(): Int {
-        val displays = displayManager?.displays ?: return INVALID_DISPLAY_ID
-        var fallbackId = INVALID_DISPLAY_ID
-        for (display in displays) {
-            val id = display.displayId
-            if (id == Display.DEFAULT_DISPLAY || id < 0) continue
-            if (display.flags and Display.FLAG_PRESENTATION != 0) {
-                if (id == PREFERRED_REAR_DISPLAY_ID) return id
-                if (fallbackId == INVALID_DISPLAY_ID) fallbackId = id
-            }
-        }
-        return fallbackId
-    }
+    fun findRearDisplayId(): Int =
+        XiaomiRearDisplayDetector.findRearDisplayId(activity.applicationContext, displayManager)
 
-    fun hasRearDisplay(): Boolean = findRearDisplayId() != INVALID_DISPLAY_ID
+    fun hasRearDisplay(): Boolean =
+        findRearDisplayId() != XiaomiRearDisplayDetector.INVALID_DISPLAY_ID
 
     fun hasRootAccess(): Boolean = RearFlipRuntime.hasRootAccess
 
@@ -101,10 +95,20 @@ class RearDisplayController(
     fun setFlipToRearEnabled(enabled: Boolean) {
         val newlyEnabled = enabled && !flipEnabled
         flipEnabled = enabled
+        RearFlipRuntime.flipMonitoringEnabled = enabled
         mainHandler.post {
-            syncBackgroundService()
-            if (enabled && hasRearDisplay()) {
-                probeRootAccessAsync(force = newlyEnabled)
+            if (!enabled) {
+                syncBackgroundService()
+                return@post
+            }
+            if (!hasRearDisplay()) {
+                syncBackgroundService()
+                return@post
+            }
+            if (RearFlipRuntime.hasRootAccess) {
+                syncBackgroundService()
+            } else {
+                probeRootAccessAsync(force = newlyEnabled, notifyDeniedOnFailure = newlyEnabled)
             }
         }
     }
@@ -133,8 +137,8 @@ class RearDisplayController(
         RearFlipRuntime.isMainActivityResumed = true
         syncCurrentDisplay()
         syncBackgroundService()
-        if (flipEnabled && hasRearDisplay()) {
-            probeRootAccessAsync(force = false)
+        if (flipEnabled && hasRearDisplay() && !RearFlipRuntime.hasRootAccess && !rootProbeCompleted) {
+            probeRootAccessAsync(force = false, notifyDeniedOnFailure = false)
         }
     }
 
@@ -151,7 +155,7 @@ class RearDisplayController(
         rootProbeExecutor.shutdownNow()
     }
 
-    private fun probeRootAccessAsync(force: Boolean) {
+    private fun probeRootAccessAsync(force: Boolean, notifyDeniedOnFailure: Boolean) {
         if (!force && (rootProbeCompleted || RearFlipRuntime.hasRootAccess)) return
         if (!rootProbeInFlight.compareAndSet(false, true)) return
         runCatching {
@@ -174,6 +178,12 @@ class RearDisplayController(
                 rootProbeCompleted = true
                 rootProbeInFlight.set(false)
                 RearFlipRuntime.updateRootAccess(granted)
+                mainHandler.post {
+                    syncBackgroundService()
+                    if (!granted && notifyDeniedOnFailure && flipEnabled) {
+                        onMoveFeedback(false, true, "未检测到 Root 权限，无法启用后台翻转切屏")
+                    }
+                }
             }
         }.onFailure {
             rootProbeInFlight.set(false)
@@ -201,15 +211,10 @@ class RearDisplayController(
     }
 
     private fun syncBackgroundService() {
-        if (flipEnabled && hasRearDisplay()) {
+        if (flipEnabled && hasRearDisplay() && RearFlipRuntime.hasRootAccess) {
             RearFlipService.startMonitoring(activity.applicationContext)
         } else {
             RearFlipService.stopMonitoring(activity.applicationContext)
         }
-    }
-
-    companion object {
-        private const val INVALID_DISPLAY_ID = -1
-        private const val PREFERRED_REAR_DISPLAY_ID = 1
     }
 }

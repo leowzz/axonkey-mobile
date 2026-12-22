@@ -8,6 +8,7 @@ import android.os.SystemClock
 import androidx.core.content.FileProvider
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedInputStream
 import java.io.File
@@ -76,6 +77,8 @@ class AppUpdateInstaller(
             put("versionName", versionName)
             put("versionCode", versionCode)
             put("packageName", context.packageName)
+            put("releaseChannel", BuildConfig.RELEASE_CHANNEL)
+            put("editionLabel", BuildConfig.EDITION_LABEL)
         }.toString()
     }
 
@@ -129,32 +132,26 @@ class AppUpdateInstaller(
                         var assetDigestSha256 = ""
 
                         val assets = json.optJSONArray("assets")
-                        if (assets != null) {
-                            for (i in 0 until assets.length()) {
-                                val asset = assets.optJSONObject(i) ?: continue
-                                val name = asset.optString("name", "").trim()
-                                val dlUrl = asset.optString("browser_download_url", "").trim()
-                                if (
-                                    name.lowercase(Locale.US).endsWith(".apk") &&
-                                    dlUrl.startsWith("https://", ignoreCase = true)
-                                ) {
-                                    apkName = name
-                                    apkUrl = dlUrl
-                                    apkSizeBytes = asset.optLong("size", 0L).coerceAtLeast(0L)
-                                    val digestField = asset.optString("digest", "").trim()
-                                    if (digestField.startsWith("sha256:", ignoreCase = true)) {
-                                        val candidate = digestField.substring(7).trim()
-                                        if (HEX_64_REGEX.matches(candidate)) {
-                                            assetDigestSha256 = candidate.lowercase(Locale.US)
-                                        }
-                                    }
-                                    break
+                        val matchedAsset = selectMatchingApkAsset(assets, BuildConfig.RELEASE_CHANNEL)
+                        if (matchedAsset != null) {
+                            apkName = matchedAsset.optString("name", "").trim()
+                            apkUrl = matchedAsset.optString("browser_download_url", "").trim()
+                            apkSizeBytes = matchedAsset.optLong("size", 0L).coerceAtLeast(0L)
+                            val digestField = matchedAsset.optString("digest", "").trim()
+                            if (digestField.startsWith("sha256:", ignoreCase = true)) {
+                                val candidate = digestField.substring(7).trim()
+                                if (HEX_64_REGEX.matches(candidate)) {
+                                    assetDigestSha256 = candidate.lowercase(Locale.US)
                                 }
                             }
                         }
 
-                        val sha256 = assetDigestSha256.ifEmpty {
-                            extractSha256FromReleaseBody(notes, apkName)
+                        val sha256 = if (apkName.isNotEmpty()) {
+                            assetDigestSha256.ifEmpty {
+                                extractSha256FromReleaseBody(notes, apkName)
+                            }
+                        } else {
+                            ""
                         }
 
                         val result = JSONObject().apply {
@@ -413,6 +410,40 @@ class AppUpdateInstaller(
         return if (REPO_SLUG_REGEX.matches(trimmed)) trimmed else null
     }
 
+    private fun selectMatchingApkAsset(assets: JSONArray?, channelRaw: String): JSONObject? {
+        if (assets == null || assets.length() == 0) return null
+        val channel = channelRaw.trim().lowercase(Locale.US).ifEmpty { "universal" }
+        val candidates = ArrayList<Pair<String, JSONObject>>()
+        for (i in 0 until assets.length()) {
+            val asset = assets.optJSONObject(i) ?: continue
+            val name = asset.optString("name", "").trim()
+            val dlUrl = asset.optString("browser_download_url", "").trim()
+            if (
+                name.lowercase(Locale.US).endsWith(".apk") &&
+                dlUrl.startsWith("https://", ignoreCase = true)
+            ) {
+                candidates.add(name.lowercase(Locale.US) to asset)
+            }
+        }
+        if (candidates.isEmpty()) return null
+
+        // 1. Exact edition channel suffix match (e.g. `_universal.apk` or `_xiaomi-rear.apk`).
+        candidates.firstOrNull { (lowerName, _) ->
+            lowerName.endsWith("_$channel.apk") || lowerName.endsWith("-$channel.apk")
+        }?.let { return it.second }
+
+        // 2. For the default universal edition only, accept legacy single-APK releases without
+        // a channel suffix while explicitly skipping Xiaomi-rear specialized builds.
+        if (channel == "universal") {
+            candidates.firstOrNull { (lowerName, _) ->
+                !lowerName.contains("xiaomi") && !lowerName.contains("rear")
+            }?.let { return it.second }
+        }
+
+        // Non-universal editions never silently downgrade onto a mismatched universal APK.
+        return null
+    }
+
     private fun extractSha256FromReleaseBody(body: String, apkName: String): String {
         if (body.isBlank()) return ""
 
@@ -428,10 +459,10 @@ class AppUpdateInstaller(
             }
         }
 
-        GENERIC_SHA256_REGEX.find(body)?.groupValues?.getOrNull(1)?.let {
-            return it.lowercase(Locale.US)
-        }
-        return ""
+        val allMatches = GENERIC_SHA256_REGEX.findAll(body).mapNotNull {
+            it.groupValues.getOrNull(1)?.lowercase(Locale.US)
+        }.distinct().toList()
+        return if (allMatches.size == 1) allMatches[0] else ""
     }
 
     private fun emitReleaseError(code: String, errorMessage: String) {

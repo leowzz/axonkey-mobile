@@ -55,19 +55,51 @@ jobs:
           pnpm test
           pnpm sync:android
 
-      - name: Build R8-minified Release APK
+      - name: Build R8-minified Release APKs (standard & xiaomiRear)
         working-directory: android
         run: |
           chmod +x ./gradlew
-          ./gradlew :app:assembleRelease --no-daemon
+          ./gradlew :app:assembleStandardRelease :app:assembleXiaomiRearRelease --no-daemon
 
-      - name: Report Release APK size
+      - name: Verify standard edition isolation guardrail
         shell: bash
         run: |
-          APK_PATH="android/app/build/outputs/apk/release/app-release.apk"
-          test -f "$APK_PATH"
-          BYTES=$(stat -c%s "$APK_PATH")
-          MB=$(awk "BEGIN { printf \"%.2f\", $BYTES / (1024 * 1024) }")
-          echo "Release APK size: ${MB} MB (${BYTES} bytes)"
-          echo "### Release APK Size" >> "$GITHUB_STEP_SUMMARY"
-          echo "- \`app-release.apk\`: **${MB} MB** (\`${BYTES}\` bytes)" >> "$GITHUB_STEP_SUMMARY"
+          STD_MANIFEST="android/app/build/intermediates/merged_manifests/standardRelease/processStandardReleaseManifest/AndroidManifest.xml"
+          XIAOMI_MANIFEST="android/app/build/intermediates/merged_manifests/xiaomiRearRelease/processXiaomiRearReleaseManifest/AndroidManifest.xml"
+          test -f "$STD_MANIFEST"
+          test -f "$XIAOMI_MANIFEST"
+
+          for forbidden in FOREGROUND_SERVICE FOREGROUND_SERVICE_SPECIAL_USE POST_NOTIFICATIONS RearFlipService com.xiaomi.subscreencenter; do
+            if grep -q "$forbidden" "$STD_MANIFEST"; then
+              echo "::error::Standard release manifest unexpectedly contains '$forbidden'" >&2
+              exit 1
+            fi
+          done
+
+          for required in FOREGROUND_SERVICE FOREGROUND_SERVICE_SPECIAL_USE RearFlipService com.xiaomi.subscreencenter; do
+            if ! grep -q "$required" "$XIAOMI_MANIFEST"; then
+              echo "::error::xiaomiRear release manifest is missing '$required'" >&2
+              exit 1
+            fi
+          done
+
+      - name: Report Release APK sizes
+        shell: bash
+        run: |
+          STD_APK="android/app/build/outputs/apk/standard/release/app-standard-release.apk"
+          XIAOMI_APK="android/app/build/outputs/apk/xiaomiRear/release/app-xiaomiRear-release.apk"
+          test -f "$STD_APK"
+          test -f "$XIAOMI_APK"
+
+          STD_BYTES=$(stat -c%s "$STD_APK")
+          STD_MB=$(awk "BEGIN { printf \"%.2f\", $STD_BYTES / (1024 * 1024) }")
+          XIAOMI_BYTES=$(stat -c%s "$XIAOMI_APK")
+          XIAOMI_MB=$(awk "BEGIN { printf \"%.2f\", $XIAOMI_BYTES / (1024 * 1024) }")
+
+          echo "Standard Release APK size: ${STD_MB} MB (${STD_BYTES} bytes)"
+          echo "Xiaomi Rear Release APK size: ${XIAOMI_MB} MB (${XIAOMI_BYTES} bytes)"
+          {
+            echo "### Release APK Sizes"
+            echo "- \`app-standard-release.apk\` (universal): **${STD_MB} MB** (\`${STD_BYTES}\` bytes)"
+            echo "- \`app-xiaomiRear-release.apk\` (xiaomi-rear): **${XIAOMI_MB} MB** (\`${XIAOMI_BYTES}\` bytes)"
+          } >> "$GITHUB_STEP_SUMMARY"

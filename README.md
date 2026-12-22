@@ -30,7 +30,7 @@
 
 | 端侧 | 要求与说明 |
 | --- | --- |
-| **手机端** | Android 8.0（API 26）及以上。相机仅用于扫码配对，麦克风仅在语音输入期间采集音频 |
+| **手机端** | Android 8.0（API 26）及以上。常规版（`universal`）无 Root、无后台保活权限；小米背屏专版（`xiaomi-rear`）提供小米 17 Pro 背屏语音面板与翻转切屏（后台翻转需 Root） |
 | **电脑端** | 已安装并运行支持移动端的 [Axonkey 桌面端](https://github.com/leowzz/axonkey)。使用可移动语音输入栏或「手势触控台」模板，推荐搭配 [v0.10.12](https://github.com/leowzz/axonkey/releases/tag/v0.10.12)。Windows 使用实时虚拟麦克风需按桌面端引导安装虚拟麦克风驱动 |
 | **网络环境** | **手机与电脑需连接在同一局域网（同一 Wi‑Fi 或手机热点）下**，且网络未开启 AP 隔离 |
 
@@ -60,8 +60,9 @@ pnpm sync:android     # 构建前端静态资源并同步至 android/app/src/mai
 
 # 构建 Android 安装包（在 android/ 目录下执行）
 cd android
-./gradlew :app:assembleDebug    # 构建调试包
-./gradlew :app:assembleRelease  # 构建开启 R8 代码混淆与资源压缩的精简正式包
+./gradlew :app:assembleStandardDebug      # 构建常规通用版调试包
+./gradlew :app:assembleStandardRelease    # 构建常规通用版精简正式包（universal）
+./gradlew :app:assembleXiaomiRearRelease  # 构建小米背屏 Root 专版精简正式包（xiaomi-rear）
 ```
 
 ## 版本管理与自动化发布

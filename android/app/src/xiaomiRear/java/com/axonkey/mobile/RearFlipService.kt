@@ -59,6 +59,9 @@ object RearFlipRuntime {
     var hasRootAccess: Boolean = false
 
     @Volatile
+    var flipMonitoringEnabled: Boolean = false
+
+    @Volatile
     var onDisplayTransitionDone: ((ok: Boolean, toRear: Boolean, error: String?) -> Unit)? = null
 
     @Volatile
@@ -231,14 +234,14 @@ class RearFlipService : Service(), SensorEventListener {
                 triggerMoveToMain(automatic = automatic, forceMoveToMain = !automatic)
             }
             else -> {
-                if (!hasRearDisplay()) {
+                if (!RearFlipRuntime.flipMonitoringEnabled || !hasRearDisplay() || !RearFlipRuntime.hasRootAccess) {
                     stopSelf()
                     return START_NOT_STICKY
                 }
                 syncSensorPowerState()
             }
         }
-        return START_STICKY
+        return if (RearFlipRuntime.flipMonitoringEnabled) START_STICKY else START_NOT_STICKY
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -274,6 +277,7 @@ class RearFlipService : Service(), SensorEventListener {
     }
 
     private fun shouldMonitorFlip(): Boolean {
+        if (!RearFlipRuntime.flipMonitoringEnabled || !RearFlipRuntime.hasRootAccess) return false
         if (moveInFlight || RearFlipRuntime.isTransferring()) return true
         if (RearFlipRuntime.isMainActivityOnRear && RearFlipRuntime.isMainActivityResumed) {
             return isRearDisplayOn()
@@ -310,21 +314,11 @@ class RearFlipService : Service(), SensorEventListener {
         }
     }
 
-    private fun hasRearDisplay(): Boolean = findRearDisplayId() != INVALID_DISPLAY_ID
+    private fun hasRearDisplay(): Boolean =
+        findRearDisplayId() != XiaomiRearDisplayDetector.INVALID_DISPLAY_ID
 
-    private fun findRearDisplayId(): Int {
-        val displays = displayManager?.displays ?: return INVALID_DISPLAY_ID
-        var fallbackId = INVALID_DISPLAY_ID
-        for (display in displays) {
-            val id = display.displayId
-            if (id == Display.DEFAULT_DISPLAY || id < 0) continue
-            if (display.flags and Display.FLAG_PRESENTATION != 0) {
-                if (id == PREFERRED_REAR_DISPLAY_ID) return id
-                if (fallbackId == INVALID_DISPLAY_ID) fallbackId = id
-            }
-        }
-        return fallbackId
-    }
+    private fun findRearDisplayId(): Int =
+        XiaomiRearDisplayDetector.findRearDisplayId(applicationContext, displayManager)
 
     private fun registerGravityListener() {
         if (sensorRegistered) return
@@ -480,11 +474,15 @@ class RearFlipService : Service(), SensorEventListener {
                     notifyResult(true, true, null)
                 } else {
                     RearFlipRuntime.transferringUntilMs = 0L
-                    // Allow retry on next flip if failed.
-                    lastStablePosture = FlipPosture.NEUTRAL
+                    if (result.rootUnavailable) {
+                        RearFlipRuntime.updateRootAccess(false)
+                    }
                     if (!automatic) {
                         notifyResult(false, true, result.error ?: "切屏失败，请检查 Root 权限")
                     }
+                }
+                if (!RearFlipRuntime.flipMonitoringEnabled || !RearFlipRuntime.hasRootAccess) {
+                    stopSelf()
                 }
             }
         }
@@ -520,9 +518,15 @@ class RearFlipService : Service(), SensorEventListener {
                     notifyResult(true, false, null)
                 } else {
                     RearFlipRuntime.transferringUntilMs = 0L
+                    if (result.rootUnavailable) {
+                        RearFlipRuntime.updateRootAccess(false)
+                    }
                     if (!automatic) {
                         notifyResult(false, false, result.error ?: "切回主屏失败")
                     }
+                }
+                if (!RearFlipRuntime.flipMonitoringEnabled || !RearFlipRuntime.hasRootAccess) {
+                    stopSelf()
                 }
             }
         }
@@ -532,7 +536,12 @@ class RearFlipService : Service(), SensorEventListener {
         RearFlipRuntime.onDisplayTransitionDone?.invoke(ok, toRear, error)
     }
 
-    private data class ShellResult(val ok: Boolean, val output: String = "", val error: String? = null)
+    private data class ShellResult(
+        val ok: Boolean,
+        val output: String = "",
+        val error: String? = null,
+        val rootUnavailable: Boolean = false,
+    )
 
     private data class TaskEntry(val taskId: Int, val displayId: Int, val visible: Boolean)
 
@@ -594,9 +603,13 @@ class RearFlipService : Service(), SensorEventListener {
         val originalTopMain = snapshot.topMainComponent
         var task = snapshot.ownTask
         if (task == null) {
+            if (!SAFE_PACKAGE_REGEX.matches(pkg)) {
+                return ShellResult(false, error = "无效的应用包名")
+            }
+            val mainComponent = shellQuote("$pkg/com.axonkey.mobile.MainActivity")
             // Cold-start MainActivity first so WindowManager creates a RootTask we can move.
             val startRes = runRootShell(
-                "am start --activity-no-animation -n $pkg/com.axonkey.mobile.MainActivity"
+                "am start --activity-no-animation -n $mainComponent"
             )
             if (!startRes.ok) return startRes
             SystemClock.sleep(260L)
@@ -681,14 +694,14 @@ class RearFlipService : Service(), SensorEventListener {
             return cachedCode
         }
 
-        val apkPath = applicationInfo.sourceDir.orEmpty().replace("'", "'\\''")
+        val apkPath = applicationInfo.sourceDir.orEmpty()
         if (apkPath.isEmpty()) {
             focusTaskTxProbed = true
             return null
         }
 
         val probeRes = runRootShell(
-            "CLASSPATH='$apkPath' app_process /system/bin com.axonkey.mobile.RearTaskFocusProbe"
+            "CLASSPATH=${shellQuote(apkPath)} app_process /system/bin com.axonkey.mobile.RearTaskFocusProbe"
         )
         val parsed = if (probeRes.ok) {
             probeRes.output
@@ -731,15 +744,17 @@ class RearFlipService : Service(), SensorEventListener {
     }
 
     private fun dismissRearToSubScreenLauncher(): ShellResult {
-        val restoreComponent = if (isKeyguardLocked()) null else suspendedMainComponent
+        val rawRestore = if (isKeyguardLocked()) null else suspendedMainComponent
         suspendedMainComponent = null
+        val restoreComponent = rawRestore?.takeIf { SAFE_COMPONENT_REGEX.matches(it) }
         val rearId = findRearDisplayId().takeIf { it != INVALID_DISPLAY_ID } ?: PREFERRED_REAR_DISPLAY_ID
         val dismissRear =
             "am start --display $rearId -n com.xiaomi.subscreencenter/com.xiaomi.subscreencenter.SubScreenLauncher >/dev/null 2>&1"
         val cmd = if (restoreComponent != null) {
+            val quotedRestore = shellQuote(restoreComponent)
             "$dismissRear; " +
-                "(am start --display 0 -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -f 0x10200000 -n $restoreComponent >/dev/null 2>&1 || " +
-                "am start --display 0 -f 0x10020000 -n $restoreComponent >/dev/null 2>&1)"
+                "(am start --display 0 -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -f 0x10200000 -n $quotedRestore >/dev/null 2>&1 || " +
+                "am start --display 0 -f 0x10020000 -n $quotedRestore >/dev/null 2>&1)"
         } else {
             dismissRear
         }
@@ -750,12 +765,18 @@ class RearFlipService : Service(), SensorEventListener {
         suspendedMainComponent = null
         val taskId = inspectStacks(pkg).ownTask?.taskId ?: RearFlipRuntime.mainActivityTaskId
         if (taskId < 0) {
-            return runRootShell("am start --display 0 -n $pkg/com.axonkey.mobile.MainActivity")
+            if (!SAFE_PACKAGE_REGEX.matches(pkg)) {
+                return ShellResult(false, error = "无效的应用包名")
+            }
+            val mainComponent = shellQuote("$pkg/com.axonkey.mobile.MainActivity")
+            return runRootShell("am start --display 0 -n $mainComponent")
         }
         return runRootShell(
             "input -d 0 keyevent 224 && sleep 0.08 && cmd activity display move-stack $taskId 0"
         )
     }
+
+    private fun shellQuote(value: String): String = "'${value.replace("'", "'\\''")}'"
 
     private fun runRootShell(cmd: String): ShellResult {
         return try {
@@ -768,15 +789,23 @@ class RearFlipService : Service(), SensorEventListener {
                 return ShellResult(false, error = "切屏命令超时")
             }
             val output = proc.inputStream.bufferedReader().use { it.readText() }.trim()
-            if (proc.exitValue() == 0) {
+            val exitCode = proc.exitValue()
+            if (exitCode == 0) {
                 RearFlipRuntime.updateRootAccess(true)
                 ShellResult(true, output = output)
             } else {
+                val rootDenied = exitCode == 13 ||
+                    exitCode == 126 ||
+                    exitCode == 127 ||
+                    output.isEmpty() ||
+                    output.contains("denied", ignoreCase = true) ||
+                    output.contains("not found", ignoreCase = true) ||
+                    output.contains("inaccessible", ignoreCase = true)
                 val hint = if (output.isEmpty()) "请确认已给 Axonkey 授予 Root 权限" else output.take(120)
-                ShellResult(false, output = output, error = hint)
+                ShellResult(false, output = output, error = hint, rootUnavailable = rootDenied)
             }
         } catch (_: Exception) {
-            ShellResult(false, error = "需要 Root 权限才能后台翻转切屏")
+            ShellResult(false, error = "需要 Root 权限才能后台翻转切屏", rootUnavailable = true)
         }
     }
 
@@ -853,6 +882,8 @@ class RearFlipService : Service(), SensorEventListener {
         private val DISPLAY_ID_REGEX = Regex("displayId=(\\d+)")
         private val TASK_ID_REGEX = Regex("taskId=(\\d+):")
         private val TASK_COMPONENT_REGEX = Regex("taskId=\\d+:\\s+([A-Za-z0-9._]+/[A-Za-z0-9._$]+)")
+        private val SAFE_PACKAGE_REGEX = Regex("^[A-Za-z0-9._]+$")
+        private val SAFE_COMPONENT_REGEX = Regex("^[A-Za-z0-9._]+/[A-Za-z0-9._$]+$")
 
         const val ACTION_START = "com.axonkey.mobile.action.START_REAR_FLIP"
         const val ACTION_STOP = "com.axonkey.mobile.action.STOP_REAR_FLIP"

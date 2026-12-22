@@ -97,19 +97,19 @@ function setupConnectedRearMock() {
 }
 
 describe('RearVoiceDeck', () => {
-  it('switches into compact rear voice deck on display mode change and fires voice, delete, and send', () => {
+  it('switches into compact rear voice deck on display mode change and fires voice, delete, and send', async () => {
+    const mocks = setupConnectedRearMock()
+
+    expect(screen.queryByTestId('rear-voice-deck')).toBeNull()
+
+    act(() => {
+      window.__axonkeyNativeOnDisplayModeChanged?.(true, 1)
+    })
+
+    expect(await screen.findByTestId('rear-voice-deck')).toBeTruthy()
+
     vi.useFakeTimers()
     try {
-      const mocks = setupConnectedRearMock()
-
-      expect(screen.queryByTestId('rear-voice-deck')).toBeNull()
-
-      act(() => {
-        window.__axonkeyNativeOnDisplayModeChanged?.(true, 1)
-      })
-
-      expect(screen.getByTestId('rear-voice-deck')).toBeTruthy()
-
       // Toggle voice start & stop with single full-width button
       const voiceBtn = screen.getByTestId('rear-voice-btn')
       fireEvent.pointerDown(voiceBtn, { pointerId: 1, clientY: 100 })
@@ -154,7 +154,7 @@ describe('RearVoiceDeck', () => {
     }
   })
 
-  it('suppresses the fixed rear box if the viewport already resized to portrait main screen', () => {
+  it('suppresses the fixed rear box if the viewport already resized to portrait main screen', async () => {
     const origW = window.innerWidth
     const origH = window.innerHeight
     try {
@@ -162,7 +162,7 @@ describe('RearVoiceDeck', () => {
       act(() => {
         window.__axonkeyNativeOnDisplayModeChanged?.(true, 1)
       })
-      expect(screen.getByTestId('rear-voice-deck')).toBeTruthy()
+      expect(await screen.findByTestId('rear-voice-deck')).toBeTruthy()
 
       Object.defineProperty(window, 'innerWidth', { configurable: true, value: 375 })
       Object.defineProperty(window, 'innerHeight', { configurable: true, value: 817 })

@@ -262,6 +262,10 @@ describe('useMobileStore (LAN Auto-Discovery, Live Telemetry & Contextual Edit S
     const store = useMobileStore.getState()
     store.init()
 
+    // Auto flip-to-rear is opt-in by default so non-rooted / standard devices never spin up FGS or su
+    expect(useMobileStore.getState().localFeel.flipToRearEnabled).toBe(false)
+    useMobileStore.getState().updateLocalFeel({ flipToRearEnabled: true })
+
     // Background flip arrives before WSS handshake finishes
     window.__axonkeyNativeOnRearFlipTriggered?.(101)
     // Duplicate eventId is ignored

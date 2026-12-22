@@ -55,6 +55,28 @@ android {
         versionName = "0.2.4"
     }
 
+    buildFeatures {
+        buildConfig = true
+    }
+
+    flavorDimensions += "edition"
+
+    productFlavors {
+        create("standard") {
+            dimension = "edition"
+            buildConfigField("String", "RELEASE_CHANNEL", "\"universal\"")
+            buildConfigField("String", "EDITION_LABEL", "\"\"")
+            buildConfigField("boolean", "REAR_DISPLAY_ENABLED", "false")
+        }
+        create("xiaomiRear") {
+            dimension = "edition"
+            buildConfigField("String", "RELEASE_CHANNEL", "\"xiaomi-rear\"")
+            buildConfigField("String", "EDITION_LABEL", "\"小米背屏专版 (Root)\"")
+            buildConfigField("boolean", "REAR_DISPLAY_ENABLED", "true")
+            proguardFile("proguard-rules-xiaomi-rear.pro")
+        }
+    }
+
     androidResources {
         localeFilters += listOf("zh", "en")
     }
