@@ -195,7 +195,7 @@ class RearDisplayController(
                         isDaemon = true
                         start()
                     }
-                    val finished = proc.waitFor(2500, TimeUnit.MILLISECONDS)
+                    val finished = proc.waitFor(ROOT_PROBE_TIMEOUT_MS, TimeUnit.MILLISECONDS)
                     if (!finished) {
                         proc.destroyForcibly()
                         reader.join(200L)
@@ -251,8 +251,12 @@ class RearDisplayController(
     private fun syncBackgroundService() {
         if (flipEnabled && hasRearDisplay() && RearFlipRuntime.hasRootAccess) {
             RearFlipService.startMonitoring(activity.applicationContext)
-        } else if (!RearFlipRuntime.isTransferring()) {
+        } else if (!RearFlipRuntime.isTransferring() && !RearFlipRuntime.isMoveInFlight) {
             RearFlipService.stopMonitoring(activity.applicationContext)
         }
+    }
+
+    companion object {
+        private const val ROOT_PROBE_TIMEOUT_MS = 8_000L
     }
 }

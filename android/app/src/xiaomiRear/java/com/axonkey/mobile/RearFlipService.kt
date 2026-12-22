@@ -62,6 +62,9 @@ object RearFlipRuntime {
     var flipMonitoringEnabled: Boolean = false
 
     @Volatile
+    var isMoveInFlight: Boolean = false
+
+    @Volatile
     var onDisplayTransitionDone: ((ok: Boolean, toRear: Boolean, error: String?) -> Unit)? = null
 
     @Volatile
@@ -263,6 +266,7 @@ class RearFlipService : Service(), SensorEventListener {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onDestroy() {
+        setMoveInFlight(false)
         mainHandler.removeCallbacks(pauseSensorIfSleepingRunnable)
         displayManager?.unregisterDisplayListener(displayListener)
         if (screenReceiverRegistered) {
@@ -309,19 +313,19 @@ class RearFlipService : Service(), SensorEventListener {
         if (!isRearDisplayOn()) return
         // If the front screen is locked and Axonkey is still sitting on top of the rear display,
         // hand the rear display back to Xiaomi's native SubScreenLauncher.
-        moveInFlight = true
+        setMoveInFlight(true)
         RearFlipRuntime.markTransferring(TRANSFER_GRACE_MS)
         runCatching {
             shellExecutor.execute {
                 dismissRearToSubScreenLauncher()
                 mainHandler.post {
-                    moveInFlight = false
+                    setMoveInFlight(false)
                     enteredRearFromBackground = false
                     stopIfMonitoringDisabled()
                 }
             }
         }.onFailure {
-            moveInFlight = false
+            setMoveInFlight(false)
             RearFlipRuntime.transferringUntilMs = 0L
             stopIfMonitoringDisabled()
         }
@@ -462,6 +466,11 @@ class RearFlipService : Service(), SensorEventListener {
         }
     }
 
+    private fun setMoveInFlight(active: Boolean) {
+        moveInFlight = active
+        RearFlipRuntime.isMoveInFlight = active
+    }
+
     private fun stopIfMonitoringDisabled() {
         if (!moveInFlight && (!RearFlipRuntime.flipMonitoringEnabled || !RearFlipRuntime.hasRootAccess)) {
             stopSelf()
@@ -481,7 +490,7 @@ class RearFlipService : Service(), SensorEventListener {
             return
         }
 
-        moveInFlight = true
+        setMoveInFlight(true)
         val now = SystemClock.elapsedRealtime()
         RearFlipRuntime.markTransferring(TRANSFER_GRACE_MS)
         RearFlipRuntime.cooldownUntilMs = now + AUTO_FLIP_COOLDOWN_MS
@@ -497,7 +506,7 @@ class RearFlipService : Service(), SensorEventListener {
             shellExecutor.execute {
                 val result = bringPackageToRearDisplay(pkg, rearId, wasInForegroundOnMain)
                 mainHandler.post {
-                    moveInFlight = false
+                    setMoveInFlight(false)
                     if (result.ok) {
                         enteredRearFromBackground = !wasInForegroundOnMain
                         RearFlipRuntime.markTransferring(600L)
@@ -519,7 +528,7 @@ class RearFlipService : Service(), SensorEventListener {
                 }
             }
         }.onFailure {
-            moveInFlight = false
+            setMoveInFlight(false)
             RearFlipRuntime.transferringUntilMs = 0L
             stopIfMonitoringDisabled()
         }
@@ -527,7 +536,7 @@ class RearFlipService : Service(), SensorEventListener {
 
     private fun triggerMoveToMain(automatic: Boolean, forceMoveToMain: Boolean) {
         if (moveInFlight) return
-        moveInFlight = true
+        setMoveInFlight(true)
         val now = SystemClock.elapsedRealtime()
         RearFlipRuntime.markTransferring(TRANSFER_GRACE_MS)
         RearFlipRuntime.cooldownUntilMs = now + AUTO_FLIP_COOLDOWN_MS
@@ -549,7 +558,7 @@ class RearFlipService : Service(), SensorEventListener {
                     movePackageToMainDisplay(pkg)
                 }
                 mainHandler.post {
-                    moveInFlight = false
+                    setMoveInFlight(false)
                     if (result.ok) {
                         enteredRearFromBackground = false
                         RearFlipRuntime.markTransferring(500L)
@@ -569,7 +578,7 @@ class RearFlipService : Service(), SensorEventListener {
                 }
             }
         }.onFailure {
-            moveInFlight = false
+            setMoveInFlight(false)
             RearFlipRuntime.transferringUntilMs = 0L
             notifyResult(false, false, null)
             stopIfMonitoringDisabled()
@@ -836,7 +845,8 @@ class RearFlipService : Service(), SensorEventListener {
                 isDaemon = true
                 start()
             }
-            val finished = proc.waitFor(4, TimeUnit.SECONDS)
+            val timeoutMs = if (RearFlipRuntime.hasRootAccess) 4_000L else 8_000L
+            val finished = proc.waitFor(timeoutMs, TimeUnit.MILLISECONDS)
             if (!finished) {
                 proc.destroyForcibly()
                 reader.join(250L)
