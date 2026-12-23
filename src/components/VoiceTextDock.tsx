@@ -181,6 +181,34 @@ export function VoiceTextDock({
     showHudToast('已取消本次语音', { tone: 'amber', durationMs: 1400 })
   }
 
+  const scrollInputIntoView = () => {
+    const el = inputRef.current
+    if (!el) return
+    const target =
+      (el.closest('[data-testid="embedded-voice-dock"]') as HTMLElement | null) ?? el
+    target.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
+  }
+
+  useEffect(() => {
+    if (dockMode !== 'text' || typeof window === 'undefined') return
+    let rafId: number | null = null
+    const scheduleScroll = () => {
+      if (document.activeElement !== inputRef.current) return
+      if (rafId !== null) cancelAnimationFrame(rafId)
+      rafId = requestAnimationFrame(() => {
+        rafId = null
+        scrollInputIntoView()
+      })
+    }
+    window.addEventListener('resize', scheduleScroll)
+    window.addEventListener('axonkey-ime-change', scheduleScroll)
+    return () => {
+      if (rafId !== null) cancelAnimationFrame(rafId)
+      window.removeEventListener('resize', scheduleScroll)
+      window.removeEventListener('axonkey-ime-change', scheduleScroll)
+    }
+  }, [dockMode])
+
   const toggleDockMode = () => {
     triggerHaptic('tap')
     if (useMobileStore.getState().voiceSessionState !== 'idle') {
@@ -190,9 +218,15 @@ export function VoiceTextDock({
       finishVoiceCapture(true)
     }
     const next = dockMode === 'voice' ? 'text' : 'voice'
+    if (next === 'voice') {
+      inputRef.current?.blur()
+    }
     updateLocalFeel({ preferredDockMode: next })
     if (next === 'text') {
-      setTimeout(() => inputRef.current?.focus(), 40)
+      setTimeout(() => {
+        inputRef.current?.focus()
+        scrollInputIntoView()
+      }, 40)
     }
   }
 
@@ -278,6 +312,7 @@ export function VoiceTextDock({
               type="text"
               aria-label="输入发送给电脑的文字"
               value={text}
+              onFocus={() => requestAnimationFrame(scrollInputIntoView)}
               onChange={(e) => setText(e.target.value)}
               onKeyDown={(e) => {
                 if (e.key === 'Enter' && !e.shiftKey) {
@@ -349,7 +384,7 @@ export function VoiceTextDock({
       data-testid={embedded ? 'embedded-voice-dock' : 'bottom-voice-dock'}
       className={
         embedded
-          ? 'w-full'
+          ? 'w-full scroll-mb-3'
           : 'ak-dock shrink-0 px-3.5 pt-1 pb-[calc(max(var(--ak-inset-bottom,0px),env(safe-area-inset-bottom,0px))+14px)]'
       }
     >
@@ -481,6 +516,7 @@ export function VoiceTextDock({
               type="text"
               aria-label="输入发送给电脑的文字"
               value={text}
+              onFocus={() => requestAnimationFrame(scrollInputIntoView)}
               onChange={(e) => setText(e.target.value)}
               onKeyDown={(e) => {
                 if (e.key === 'Enter' && !e.shiftKey) {

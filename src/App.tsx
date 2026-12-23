@@ -42,9 +42,12 @@ import { useMobileStore, type WorkspaceMode } from './state/useMobileStore'
 import { DEFAULT_MOBILE_DECK } from './transport/defaultDeck'
 import { triggerHaptic } from './transport/nativeBridge'
 
-function readViewportSize(): { width: number; height: number } {
-  if (typeof window === 'undefined') return { width: 390, height: 844 }
-  return { width: window.innerWidth, height: window.innerHeight }
+function readViewportSize(): { width: number; height: number; imeHeight: number } {
+  if (typeof window === 'undefined') return { width: 390, height: 844, imeHeight: 0 }
+  const rawIme = window.__axonkeyNativeImeHeightCss
+  const imeHeight =
+    typeof rawIme === 'number' && Number.isFinite(rawIme) && rawIme > 0 ? rawIme : 0
+  return { width: window.innerWidth, height: window.innerHeight, imeHeight }
 }
 
 const ZONE_ADD_OPTIONS: readonly {
@@ -131,9 +134,11 @@ export function App() {
     }
     window.addEventListener('resize', handleResize)
     window.addEventListener('orientationchange', handleResize)
+    window.addEventListener('axonkey-ime-change', handleResize)
     return () => {
       window.removeEventListener('resize', handleResize)
       window.removeEventListener('orientationchange', handleResize)
+      window.removeEventListener('axonkey-ime-change', handleResize)
     }
   }, [])
 
@@ -147,9 +152,12 @@ export function App() {
     return <RearVoiceDeck />
   }
 
-  const isWideViewport = viewport.width > viewport.height
+  // Keep orientation classification tied to full window height so opening the IME
+  // in portrait never trips the split-landscape layout.
+  const fullViewportHeight = viewport.height + viewport.imeHeight
+  const isWideViewport = viewport.width > fullViewportHeight
   const isSplitLandscape =
-    (isWideViewport && viewport.height < 580) ||
+    (isWideViewport && fullViewportHeight < 580) ||
     (screenOrientation === 'landscape' && isWideViewport)
 
   const remotePages = deck.pages.filter((p) => p.layout === 'remote' || p.id === 'classic-remote')

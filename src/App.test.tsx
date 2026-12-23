@@ -871,4 +871,95 @@ describe('Axonkey Mobile Production UX — Zero Demo Remnants, Same-LAN Guidance
     const voiceSection = stack.querySelector('[data-zone-kind="voice-dock"]')
     expect(voiceSection?.className).toContain('shrink-0')
   })
+
+  it('keeps portrait layout and scrolls embedded voice-dock input into view when IME shrinks viewport', () => {
+    vi.useFakeTimers()
+    const origW = window.innerWidth
+    const origH = window.innerHeight
+    const origIme = window.__axonkeyNativeImeHeightCss
+    const rafSpy = vi
+      .spyOn(window, 'requestAnimationFrame')
+      .mockImplementation((cb) => {
+        cb(0)
+        return 1
+      })
+
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 390 })
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 844 })
+    window.__axonkeyNativeImeHeightCss = 0
+
+    try {
+      useMobileStore.setState({
+        workspaceMode: 'remote',
+        layoutEditing: false,
+        phase: 'active',
+        localFeel: {
+          ...useMobileStore.getState().localFeel,
+          preferredDockMode: 'voice',
+          screenOrientation: 'portrait',
+        },
+        deck: {
+          ...DEFAULT_MOBILE_DECK,
+          activePageId: 'p-ime',
+          pages: [
+            {
+              id: 'p-ime',
+              name: '遥控器',
+              layout: 'remote',
+              columns: 4,
+              tiles: [],
+              zones: [
+                {
+                  id: 'z-ptr',
+                  kind: 'pointer-pad',
+                  pointerMode: 'trackpad',
+                  padHeight: 'fill',
+                  showButtons: false,
+                  tileIds: [],
+                },
+                {
+                  id: 'z-voice',
+                  kind: 'voice-dock',
+                  padHeight: 'tall',
+                  tileIds: [],
+                },
+              ],
+            },
+          ],
+        },
+      })
+
+      render(<App />)
+
+      const embeddedDock = screen.getByTestId('embedded-voice-dock')
+      const scrollSpy = vi.fn()
+      embeddedDock.scrollIntoView = scrollSpy
+
+      fireEvent.click(screen.getByLabelText('切换到键盘输入'))
+      act(() => {
+        vi.advanceTimersByTime(50)
+      })
+
+      const input = screen.getByLabelText('输入发送给电脑的文字')
+      expect(document.activeElement).toBe(input)
+      scrollSpy.mockClear()
+
+      // Simulate native Android IME opening (460px keyboard leaves 384px < 390px width)
+      Object.defineProperty(window, 'innerHeight', { configurable: true, value: 384 })
+      window.__axonkeyNativeImeHeightCss = 460
+      act(() => {
+        window.dispatchEvent(new Event('axonkey-ime-change'))
+        window.dispatchEvent(new Event('resize'))
+      })
+
+      expect(screen.queryByTestId('split-landscape-shell')).toBeNull()
+      expect(scrollSpy).toHaveBeenCalledWith({ block: 'nearest', inline: 'nearest' })
+    } finally {
+      rafSpy.mockRestore()
+      vi.useRealTimers()
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: origW })
+      Object.defineProperty(window, 'innerHeight', { configurable: true, value: origH })
+      window.__axonkeyNativeImeHeightCss = origIme
+    }
+  })
 })

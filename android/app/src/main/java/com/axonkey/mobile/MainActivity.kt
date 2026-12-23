@@ -29,12 +29,14 @@ import android.util.Base64
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.Surface
+import android.view.ViewGroup
 import android.view.WindowManager
 import android.webkit.JavascriptInterface
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.FrameLayout
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
@@ -65,6 +67,7 @@ import javax.net.ssl.TrustManagerFactory
 import javax.net.ssl.X509TrustManager
 
 class MainActivity : ComponentActivity() {
+    private lateinit var rootContainer: FrameLayout
     private lateinit var webView: WebView
 
     private val arbiter = OutboundArbiter()
@@ -411,7 +414,20 @@ class MainActivity : ComponentActivity() {
             }
         }
 
-        setContentView(webView)
+        rootContainer = FrameLayout(this).apply {
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+            addView(
+                webView,
+                FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                )
+            )
+        }
+        setContentView(rootContainer)
         webView.addOnLayoutChangeListener { view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
             val w = right - left
             val h = bottom - top
@@ -428,9 +444,20 @@ class MainActivity : ComponentActivity() {
                 dispatchRearDisplayMetricsToWeb(true)
             }
         }
-        ViewCompat.setOnApplyWindowInsetsListener(webView) { _, windowInsets ->
-            dispatchSafeInsetsToWeb(windowInsets)
-            windowInsets
+        ViewCompat.setOnApplyWindowInsetsListener(rootContainer) { view, windowInsets ->
+            val isRear = ::rearDisplayController.isInitialized && rearDisplayController.isOnRearDisplay()
+            // Edge-to-edge (decorFitsSystemWindows=false / targetSdk 35) disables legacy adjustResize
+            // on the content view, so apply IME bottom inset on the WebView container explicitly.
+            val imeBottomPx = if (isRear) {
+                0
+            } else {
+                windowInsets.getInsets(WindowInsetsCompat.Type.ime()).bottom.coerceAtLeast(0)
+            }
+            if (view.paddingBottom != imeBottomPx) {
+                view.setPadding(0, 0, 0, imeBottomPx)
+            }
+            dispatchSafeInsetsToWeb(windowInsets, imeBottomPx)
+            WindowInsetsCompat.CONSUMED
         }
         onBackPressedDispatcher.addCallback(this, webBackCallback)
         applyWindowSystemBarTheme(resolveSystemNightMode(resources.configuration))
@@ -445,8 +472,8 @@ class MainActivity : ComponentActivity() {
             rearDisplayController.syncCurrentDisplay()
         }
         applyOrientationSystemBars(newConfig)
-        if (::webView.isInitialized) {
-            ViewCompat.requestApplyInsets(webView)
+        if (::rootContainer.isInitialized) {
+            ViewCompat.requestApplyInsets(rootContainer)
         }
         if (::gyroController.isInitialized) {
             gyroController.setDisplayRotation(currentDisplayRotation())
@@ -577,6 +604,10 @@ class MainActivity : ComponentActivity() {
             isAppearanceLightStatusBars = !isDark
             isAppearanceLightNavigationBars = !isDark
         }
+        window.decorView.setBackgroundColor(seamlessBg)
+        if (::rootContainer.isInitialized) {
+            rootContainer.setBackgroundColor(seamlessBg)
+        }
         if (::webView.isInitialized) {
             webView.setBackgroundColor(seamlessBg)
         }
@@ -604,6 +635,9 @@ class MainActivity : ComponentActivity() {
         }
         if (isRear) {
             mainHandler.removeCallbacks(revealWebViewAfterTransitionRunnable)
+            if (::rootContainer.isInitialized && rootContainer.paddingBottom != 0) {
+                rootContainer.setPadding(0, 0, 0, 0)
+            }
             if (::webView.isInitialized) {
                 webView.alpha = 1f
             }
@@ -631,7 +665,9 @@ class MainActivity : ComponentActivity() {
                 if (!isDestroyed) {
                     applyOrientationSystemBars(resources.configuration)
                     dispatchRearDisplayMetricsToWeb(isRear)
-                    ViewCompat.requestApplyInsets(webView)
+                    if (::rootContainer.isInitialized) {
+                        ViewCompat.requestApplyInsets(rootContainer)
+                    }
                     webView.requestLayout()
                 }
             }
@@ -837,7 +873,7 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun dispatchSafeInsetsToWeb(windowInsets: WindowInsetsCompat) {
+    private fun dispatchSafeInsetsToWeb(windowInsets: WindowInsetsCompat, imeBottomPx: Int) {
         val isRear = ::rearDisplayController.isInitialized && rearDisplayController.isOnRearDisplay()
         if (isRear) {
             // On the rear display, ignore stale primary-screen status/nav bar insets and
@@ -848,7 +884,10 @@ class MainActivity : ComponentActivity() {
                     "r.setProperty('--ak-inset-top','0px');" +
                     "r.setProperty('--ak-inset-right','0px');" +
                     "r.setProperty('--ak-inset-bottom','0px');" +
-                    "r.setProperty('--ak-inset-left','0px');})();"
+                    "r.setProperty('--ak-inset-left','0px');" +
+                    "r.setProperty('--ak-ime-bottom','0px');" +
+                    "window.__axonkeyNativeImeHeightCss=0;" +
+                    "window.dispatchEvent(new Event('axonkey-ime-change'));})();"
             latestInsetsJs = script
             emitJs(script)
             return
@@ -857,16 +896,21 @@ class MainActivity : ComponentActivity() {
         val density = resources.displayMetrics.density.coerceAtLeast(1f)
         val mask = WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
         val vis = windowInsets.getInsets(mask)
+        val effectiveBottomPx = (vis.bottom - imeBottomPx).coerceAtLeast(0)
         val topCss = String.format(Locale.US, "%.1fpx", vis.top / density)
         val rightCss = String.format(Locale.US, "%.1fpx", vis.right / density)
-        val bottomCss = String.format(Locale.US, "%.1fpx", vis.bottom / density)
+        val bottomCss = String.format(Locale.US, "%.1fpx", effectiveBottomPx / density)
         val leftCss = String.format(Locale.US, "%.1fpx", vis.left / density)
+        val imeCssNum = String.format(Locale.US, "%.1f", imeBottomPx / density)
         val script = buildString {
             append("(function(){var r=document.documentElement.style;")
             append("r.setProperty('--ak-inset-top','$topCss');")
             append("r.setProperty('--ak-inset-right','$rightCss');")
             append("r.setProperty('--ak-inset-bottom','$bottomCss');")
             append("r.setProperty('--ak-inset-left','$leftCss');")
+            append("r.setProperty('--ak-ime-bottom','${imeCssNum}px');")
+            append("window.__axonkeyNativeImeHeightCss=$imeCssNum;")
+            append("window.dispatchEvent(new Event('axonkey-ime-change'));")
             append("})();")
         }
         latestInsetsJs = script
@@ -913,8 +957,8 @@ class MainActivity : ComponentActivity() {
             syncRearAudioFocus(rearDisplayController.isOnRearDisplay())
         }
         applyOrientationSystemBars(resources.configuration)
-        if (::webView.isInitialized) {
-            ViewCompat.requestApplyInsets(webView)
+        if (::rootContainer.isInitialized) {
+            ViewCompat.requestApplyInsets(rootContainer)
         }
         gyroController.setDisplayRotation(currentDisplayRotation())
         gyroController.onResume()
@@ -1392,7 +1436,9 @@ class MainActivity : ComponentActivity() {
                     webView.post {
                         if (!isDestroyed) {
                             applyOrientationSystemBars(resources.configuration)
-                            ViewCompat.requestApplyInsets(webView)
+                            if (::rootContainer.isInitialized) {
+                                ViewCompat.requestApplyInsets(rootContainer)
+                            }
                         }
                     }
                 }
