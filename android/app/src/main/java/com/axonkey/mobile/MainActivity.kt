@@ -12,6 +12,8 @@ import android.hardware.display.DisplayManager
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
+import android.net.ConnectivityManager
+import android.net.Network
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -73,6 +75,26 @@ class MainActivity : ComponentActivity() {
     private lateinit var tactileSoundPlayer: TactileSoundPlayer
     private lateinit var rearDisplayController: RearDisplayController
     private var displayManager: DisplayManager? = null
+    private var connectivityManager: ConnectivityManager? = null
+    private var networkCallbackRegistered = false
+    @Volatile
+    private var lastNetworkHandle: Long? = null
+    private val notifyNetworkChangedRunnable = Runnable {
+        if (!isDestroyed && isActivityResumed) {
+            emitJs("window.__axonkeyNativeOnNetworkChanged && window.__axonkeyNativeOnNetworkChanged();")
+        }
+    }
+    private val networkCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) {
+            val handle = network.networkHandle
+            val prev = lastNetworkHandle
+            lastNetworkHandle = handle
+            if (prev != null && prev != handle) {
+                mainHandler.removeCallbacks(notifyNetworkChangedRunnable)
+                mainHandler.postDelayed(notifyNetworkChangedRunnable, 350L)
+            }
+        }
+    }
 
     private val volumeLock = Any()
     private val pinnedClientLock = Any()
@@ -196,6 +218,12 @@ class MainActivity : ComponentActivity() {
 
         displayManager = (getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager)?.also { dm ->
             dm.registerDisplayListener(displayListener, null)
+        }
+        connectivityManager = (getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager)?.also { cm ->
+            runCatching {
+                cm.registerDefaultNetworkCallback(networkCallback)
+                networkCallbackRegistered = true
+            }
         }
 
         voiceController = VoiceCaptureController(
@@ -897,7 +925,13 @@ class MainActivity : ComponentActivity() {
         syncRearAudioFocus(false)
         mainHandler.removeCallbacks(reassertRearAudioFocusRunnable)
         mainHandler.removeCallbacks(revealWebViewAfterTransitionRunnable)
+        mainHandler.removeCallbacks(notifyNetworkChangedRunnable)
         RearFlipRuntime.onPreparingMoveToMain = null
+        if (networkCallbackRegistered) {
+            networkCallbackRegistered = false
+            runCatching { connectivityManager?.unregisterNetworkCallback(networkCallback) }
+        }
+        connectivityManager = null
         displayManager?.unregisterDisplayListener(displayListener)
         displayManager = null
         if (::rearDisplayController.isInitialized) {

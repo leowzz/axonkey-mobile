@@ -41,9 +41,11 @@ import {
   discoverNativeLanHosts,
   hasNativeRearDisplay,
   hasNativeRootAccess,
+  isTailscaleOrCgnatAddr,
   loadCachedDeckSnapshot,
   loadLocalFeelPreferences,
   loadSavedHosts,
+  orderHostAddrsLanFirst,
   parseDiscoveredLanHosts,
   queryIsOnRearDisplay,
   querySystemDarkMode,
@@ -309,10 +311,12 @@ function releaseHeldVolumeKeyButtons(client: MobileSessionClient | null): void {
   }
 }
 
-function buildNativeTransportFactory() {
+function buildNativeTransportFactory(onAttemptAddr?: (addr: string) => void) {
   return (host: SavedHostProfile, attempt = 0) => {
-    const addrs = host.addrs.length > 0 ? host.addrs : ['127.0.0.1:49670']
+    const ordered = orderHostAddrsLanFirst(host.addrs)
+    const addrs = ordered.length > 0 ? ordered : ['127.0.0.1:49670']
     const addr = addrs[attempt % addrs.length]
+    onAttemptAddr?.(addr)
     return new NativeWssTransport(`wss://${addr}/ws`, host.hostId, host.caCertDerB64)
   }
 }
@@ -829,6 +833,13 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
           const discovered = parseDiscoveredLanHosts(rawJson)
           get().applyDiscoveredHosts(discovered)
         }
+
+        window.__axonkeyNativeOnNetworkChanged = () => {
+          if (appPausedRuntime) return
+          if (get().savedHosts.length > 0) {
+            discoverNativeLanHosts(650)
+          }
+        }
       }
 
       if (get().phase !== 'disconnected') {
@@ -843,8 +854,10 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
 
     connectSavedHost: (host) => {
       const client = ensureClient()
+      const orderedAddrs = orderHostAddrsLanFirst(host.addrs)
       const refreshed: SavedHostProfile = {
         ...host,
+        addrs: orderedAddrs.length > 0 ? orderedAddrs : host.addrs,
         lastConnectedAt: Date.now(),
       }
       const nextSaved = saveHostProfile(refreshed)
@@ -855,27 +868,43 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
         connectingHostAddr: refreshed.addrs[0] ?? null,
         errorToast: null,
       })
-      client.connectToHost(refreshed, buildNativeTransportFactory())
+      client.connectToHost(
+        refreshed,
+        buildNativeTransportFactory((addr) => {
+          if (get().hostId === refreshed.hostId && get().connectingHostAddr !== addr) {
+            set({ connectingHostAddr: addr })
+          }
+        }),
+      )
     },
 
     pairFromOffer: (offer) => {
       const client = ensureClient()
+      const orderedAddrs = orderHostAddrsLanFirst(offer.addrs)
+      const normalizedOffer: PairingOfferQr = {
+        ...offer,
+        addrs: orderedAddrs.length > 0 ? orderedAddrs : offer.addrs,
+      }
       set({
-        hostId: offer.hostId,
-        hostName: offer.hostName,
-        connectingHostAddr: offer.addrs[0] ?? null,
+        hostId: normalizedOffer.hostId,
+        hostName: normalizedOffer.hostName,
+        connectingHostAddr: normalizedOffer.addrs[0] ?? null,
         errorToast: null,
       })
-      const url = `wss://${offer.addrs[0]}/ws`
+      const url = `wss://${normalizedOffer.addrs[0]}/ws`
       client.connectWithPairing(
-        offer,
-        new NativeWssTransport(url, offer.hostId, offer.caCertDerB64),
-        buildNativeTransportFactory(),
+        normalizedOffer,
+        new NativeWssTransport(url, normalizedOffer.hostId, normalizedOffer.caCertDerB64),
+        buildNativeTransportFactory((addr) => {
+          if (get().hostId === normalizedOffer.hostId && get().connectingHostAddr !== addr) {
+            set({ connectingHostAddr: addr })
+          }
+        }),
       )
     },
 
     discoverAndReconnect: (timeoutMs = 600) => {
-      const { savedHosts, phase } = get()
+      const { savedHosts, phase, hostId } = get()
       if (discoveryResetTimer) clearTimeout(discoveryResetTimer)
       const startedNative = discoverNativeLanHosts(timeoutMs)
       if (startedNative) {
@@ -886,7 +915,8 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
         }, timeoutMs + 200)
       }
       if (savedHosts.length > 0 && phase !== 'active') {
-        get().connectSavedHost(savedHosts[0])
+        const preferred = savedHosts.find((h) => h.hostId === hostId) ?? savedHosts[0]
+        get().connectSavedHost(preferred)
       }
     },
 
@@ -903,24 +933,58 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
 
       const discoveredMap = new Map(discovered.map((d) => [d.hostId, d]))
       let latestSaved = prevSaved
-      let target: SavedHostProfile | null = null
+      const onlineSaved: SavedHostProfile[] = []
 
       for (const saved of prevSaved) {
         const announce = discoveredMap.get(saved.hostId)
         if (!announce || announce.addrs.length === 0) continue
         const res = updateSavedHostAddrs(saved.hostId, announce.addrs, announce.hostName)
         latestSaved = res.hosts
-        if (saved.hostId === get().hostId) target = res.updated
+        if (res.updated) onlineSaved.push(res.updated)
       }
 
       if (latestSaved !== prevSaved) {
         set({ savedHosts: latestSaved })
       }
 
-      const { phase, connectingHostAddr } = get()
-      if (!target || !connectingHostAddr || appPausedRuntime || phase === 'active') return
-      // An unchanged discovery result must not restart the reconnect backoff.
-      if (target.addrs[0] !== connectingHostAddr) get().connectSavedHost(target)
+      if (appPausedRuntime || onlineSaved.length === 0) return
+
+      const { phase, hostId, connectingHostAddr, voiceSessionState } = get()
+      const currentOnline = onlineSaved.find((h) => h.hostId === hostId) ?? null
+
+      if (phase === 'active') {
+        // If connected remotely via Tailscale/CGNAT while a different paired host is reachable
+        // directly on the current LAN, prefer the local LAN host once voice is idle.
+        if (
+          !currentOnline &&
+          connectingHostAddr &&
+          isTailscaleOrCgnatAddr(connectingHostAddr) &&
+          voiceSessionState === 'idle'
+        ) {
+          const lanCandidate = onlineSaved.find(
+            (h) => h.addrs.length > 0 && !isTailscaleOrCgnatAddr(h.addrs[0]),
+          )
+          if (lanCandidate) {
+            get().connectSavedHost(lanCandidate)
+          }
+        }
+        return
+      }
+
+      // Respect explicit user disconnect (which clears connectingHostAddr).
+      if (!connectingHostAddr) return
+
+      if (currentOnline) {
+        // An unchanged discovery result must not restart the reconnect backoff.
+        if (currentOnline.addrs[0] !== connectingHostAddr) {
+          get().connectSavedHost(currentOnline)
+        }
+        return
+      }
+
+      // Current target host is not reachable on this LAN; auto-switch to the most recent
+      // paired host that just responded on the local network.
+      get().connectSavedHost(onlineSaved[0])
     },
 
     forgetHost: (hostId) => {

@@ -54,6 +54,17 @@
                 android:value="Monitor device flip gesture to launch the companion voice deck on the secondary rear display" />
         </service>
 
+        <service
+            android:name=".RearFlipTileService"
+            android:exported="true"
+            android:icon="@drawable/ic_qs_rear_flip"
+            android:label="背屏翻转"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"

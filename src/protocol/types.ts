@@ -32,6 +32,8 @@ export interface DiscoveredLanHost {
   hostName: string
   port: number
   addrs: string[]
+  screenLocked?: boolean
+  idleSecs?: number
 }
 
 export interface HostCapabilities {

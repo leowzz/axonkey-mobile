@@ -101,6 +101,8 @@ class RearDisplayController(
     fun setFlipToRearEnabled(enabled: Boolean) {
         val newlyEnabled = enabled && !flipEnabled
         flipEnabled = enabled
+        RearFlipService.setFlipFeatureEnabled(activity.applicationContext, enabled)
+        RearFlipTileService.requestTileSync(activity.applicationContext)
         mainHandler.post {
             syncBackgroundService()
             if (enabled && hasRearDisplay()) {
