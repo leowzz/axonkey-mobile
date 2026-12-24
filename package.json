@@ -1,6 +1,6 @@
 {
   "name": "axonkey-mobile",
-  "version": "0.2.4",
+  "version": "0.2.4-rc.1",
   "license": "GPL-3.0-only",
   "private": true,
   "type": "module",
