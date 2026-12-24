@@ -80,7 +80,7 @@ describe('useMobileStore (LAN Auto-Discovery, Live Telemetry & Contextual Edit S
     expect(JSON.parse(savedCredentialsJson)[0].addrs).toEqual(['192.168.1.88:59876'])
   })
 
-  it('keeps the selected host and retry delay when a LAN scan returns during backoff', () => {
+  it('keeps the selected host and retry delay when the same host stays discovered during backoff', () => {
     vi.useFakeTimers()
     try {
       const host = {
@@ -97,9 +97,11 @@ describe('useMobileStore (LAN Auto-Discovery, Live Telemetry & Contextual Edit S
       }
       window.__axonkeyNativeOnClose?.(1006, 'network_drop')
       expect(window.AxonkeyNative!.discoverLanHosts).toHaveBeenCalledWith(600)
-      store.applyDiscoveredHosts([{ ...other, port: 50123 }])
+      store.applyDiscoveredHosts([
+        { ...other, port: 50123 },
+        { ...host, port: 50123 },
+      ])
       expect(useMobileStore.getState().hostId).toBe(host.hostId)
-      store.applyDiscoveredHosts([{ ...host, port: 50123 }])
       vi.advanceTimersByTime(1499)
       expect(connectUrls).toHaveLength(3)
       vi.advanceTimersByTime(1)
@@ -110,6 +112,99 @@ describe('useMobileStore (LAN Auto-Discovery, Live Telemetry & Contextual Edit S
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  it('auto-switches to another paired host discovered on the current LAN when the previous host is absent', () => {
+    const officeMini = {
+      hostId: 'office-mini',
+      hostName: 'Mac mini',
+      addrs: ['10.10.0.32:49672', '100.80.0.32:49672'],
+      caCertDerB64: 'CERT_MINI',
+      peerId: 'peer-mini',
+      peerToken: 'token-mini',
+      lastConnectedAt: 2000,
+    }
+    const homeSdt = {
+      hostId: 'home-sdt',
+      hostName: 'Home PC',
+      addrs: ['192.168.177.20:49672', '100.80.0.20:49672'],
+      caCertDerB64: 'CERT_SDT',
+      peerId: 'peer-sdt',
+      peerToken: 'token-sdt',
+      lastConnectedAt: 1000,
+    }
+    saveHostProfile(homeSdt)
+    const saved = saveHostProfile(officeMini)
+    useMobileStore.setState({
+      savedHosts: saved,
+      phase: 'disconnected',
+      hostId: null,
+      connectingHostAddr: null,
+    })
+
+    const store = useMobileStore.getState()
+    store.connectSavedHost(officeMini)
+    expect(useMobileStore.getState().hostId).toBe('office-mini')
+    expect(connectUrls.at(-1)).toBe('wss://10.10.0.32:49672/ws')
+
+    store.applyDiscoveredHosts([
+      {
+        hostId: 'home-sdt',
+        hostName: 'Home PC',
+        port: 49672,
+        addrs: ['100.80.0.20:49672', '192.168.177.20:49672'],
+      },
+    ])
+
+    expect(useMobileStore.getState().hostId).toBe('home-sdt')
+    expect(connectUrls.at(-1)).toBe('wss://192.168.177.20:49672/ws')
+    expect(useMobileStore.getState().savedHosts[0]?.hostId).toBe('home-sdt')
+    expect(useMobileStore.getState().savedHosts[0]?.addrs).toEqual([
+      '192.168.177.20:49672',
+      '100.80.0.20:49672',
+    ])
+  })
+
+  it('hands over from a remote Tailscale session to a local LAN paired host when idle', () => {
+    const officeMini = {
+      hostId: 'office-mini',
+      hostName: 'Mac mini',
+      addrs: ['100.80.0.32:49672'],
+      caCertDerB64: 'CERT_MINI',
+      peerId: 'peer-mini',
+      peerToken: 'token-mini',
+      lastConnectedAt: 2000,
+    }
+    const homeSdt = {
+      hostId: 'home-sdt',
+      hostName: 'Home PC',
+      addrs: ['192.168.177.20:49672'],
+      caCertDerB64: 'CERT_SDT',
+      peerId: 'peer-sdt',
+      peerToken: 'token-sdt',
+      lastConnectedAt: 1000,
+    }
+    saveHostProfile(homeSdt)
+    const saved = saveHostProfile(officeMini)
+    useMobileStore.setState({
+      savedHosts: saved,
+      phase: 'active',
+      hostId: 'office-mini',
+      connectingHostAddr: '100.80.0.32:49672',
+      voiceSessionState: 'idle',
+    })
+
+    useMobileStore.getState().applyDiscoveredHosts([
+      {
+        hostId: 'home-sdt',
+        hostName: 'Home PC',
+        port: 49672,
+        addrs: ['192.168.177.20:49672'],
+      },
+    ])
+
+    expect(useMobileStore.getState().hostId).toBe('home-sdt')
+    expect(connectUrls.at(-1)).toBe('wss://192.168.177.20:49672/ws')
   })
 
   it('does not open a connection when discovery finishes in the background', () => {

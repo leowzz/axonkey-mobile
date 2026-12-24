@@ -180,6 +180,7 @@ declare global {
     __axonkeyNativeOnVoiceAborted?: (reason: string) => void
     __axonkeyNativeOnGyroState?: (state: string) => void
     __axonkeyNativeOnHostsDiscovered?: (jsonArray: string) => void
+    __axonkeyNativeOnNetworkChanged?: () => void
     __axonkeyNativeOnBack?: () => void
     __axonkeyNativeOnSystemDarkChanged?: (isDark: boolean) => void
     __axonkeyNativeOnDisplayModeChanged?: (isRear: boolean, displayId: number) => void
@@ -862,6 +863,50 @@ export function discoverNativeLanHosts(timeoutMs = 600): boolean {
   return false
 }
 
+export function isTailscaleOrCgnatAddr(addr: string): boolean {
+  const host = addr.trim().split(':')[0] ?? ''
+  const parts = host.split('.')
+  if (parts.length !== 4) return false
+  const a = Number(parts[0])
+  const b = Number(parts[1])
+  const c = Number(parts[2])
+  const d = Number(parts[3])
+  if (
+    !Number.isInteger(a) ||
+    !Number.isInteger(b) ||
+    !Number.isInteger(c) ||
+    !Number.isInteger(d) ||
+    a < 0 ||
+    a > 255 ||
+    b < 0 ||
+    b > 255 ||
+    c < 0 ||
+    c > 255 ||
+    d < 0 ||
+    d > 255
+  ) {
+    return false
+  }
+  return a === 100 && b >= 64 && b <= 127
+}
+
+export function orderHostAddrsLanFirst(addrs: string[]): string[] {
+  const lan: string[] = []
+  const cgnat: string[] = []
+  const seen = new Set<string>()
+  for (const raw of addrs) {
+    const cleaned = raw.trim()
+    if (!cleaned || seen.has(cleaned)) continue
+    seen.add(cleaned)
+    if (isTailscaleOrCgnatAddr(cleaned)) {
+      cgnat.push(cleaned)
+    } else {
+      lan.push(cleaned)
+    }
+  }
+  return [...lan, ...cgnat]
+}
+
 export function parseDiscoveredLanHosts(raw: string): DiscoveredLanHost[] {
   try {
     const parsed = JSON.parse(raw)
@@ -875,7 +920,9 @@ export function parseDiscoveredLanHosts(raw: string): DiscoveredLanHost[] {
         item.hostId.length > 0 &&
         Array.isArray(item.addrs)
       ) {
-        const addrs = item.addrs.filter((a: unknown): a is string => typeof a === 'string' && a.length > 0)
+        const addrs = orderHostAddrsLanFirst(
+          item.addrs.filter((a: unknown): a is string => typeof a === 'string' && a.length > 0),
+        )
         if (addrs.length > 0) {
           out.push({
             hostId: item.hostId,
@@ -929,8 +976,12 @@ export function loadSavedHosts(): SavedHostProfile[] {
 }
 
 export function saveHostProfile(profile: SavedHostProfile): SavedHostProfile[] {
-  const existing = loadSavedHosts().filter((h) => h.hostId !== profile.hostId)
-  const next = [profile, ...existing].slice(0, 8)
+  const normalized: SavedHostProfile = {
+    ...profile,
+    addrs: orderHostAddrsLanFirst(profile.addrs),
+  }
+  const existing = loadSavedHosts().filter((h) => h.hostId !== normalized.hostId)
+  const next = [normalized, ...existing].slice(0, 8)
   const raw = JSON.stringify(next)
   if (typeof window !== 'undefined') {
     if (window.AxonkeyNative) {
@@ -948,12 +999,13 @@ export function updateSavedHostAddrs(
   hostName?: string,
 ): { hosts: SavedHostProfile[]; updated: SavedHostProfile | null } {
   const existing = loadSavedHosts()
+  const ordered = orderHostAddrsLanFirst(addrs)
   let updated: SavedHostProfile | null = null
   const next = existing.map((h) => {
     if (h.hostId !== hostId) return h
     updated = {
       ...h,
-      addrs: addrs.length > 0 ? addrs : h.addrs,
+      addrs: ordered.length > 0 ? ordered : h.addrs,
       hostName: hostName && hostName.trim() ? hostName.trim() : h.hostName,
     }
     return updated
