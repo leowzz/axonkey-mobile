@@ -178,6 +178,7 @@ internal class XiaomiRearDisplayHostAdapter(
     }
 
     override fun onCreateComplete() {
+        applyMiuiDisableSubscreenDoubleTapFlag()
         applyDisplayModeWindowConfig(rearDisplayController.isOnRearDisplay())
     }
 
@@ -318,7 +319,6 @@ internal class XiaomiRearDisplayHostAdapter(
             activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
             activity.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             activity.window.attributes = activity.window.attributes.apply { preferredRefreshRate = 60f }
-            applyMiuiDisableSubscreenDoubleTapFlag()
         } else {
             if (leavingRearToMain) {
                 maskWebViewForMainTransition(110L)
@@ -331,6 +331,7 @@ internal class XiaomiRearDisplayHostAdapter(
                 activity.window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             }
         }
+        applyMiuiDisableSubscreenDoubleTapFlag()
         syncRearAudioFocus(isRear && callbacks.isActivityResumed())
         callbacks.applyOrientationSystemBars(activity.resources.configuration)
         dispatchRearDisplayMetricsToWeb(isRear)
@@ -426,7 +427,6 @@ internal class XiaomiRearDisplayHostAdapter(
      */
     private fun applyMiuiDisableSubscreenDoubleTapFlag() {
         if (!XiaomiRearDisplayDetector.isXiaomiManufacturer()) return
-        if (!rearDisplayController.isOnRearDisplay()) return
         val attrs = activity.window.attributes ?: return
         val parcel = Parcel.obtain()
         try {
@@ -501,7 +501,7 @@ internal class XiaomiRearDisplayHostAdapter(
         val am = activity.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
         runCatching {
             val req = rearAudioFocusRequest ?: AudioFocusRequest.Builder(
-                AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE
+                AudioManager.AUDIOFOCUS_GAIN
             )
                 .setAudioAttributes(
                     AudioAttributes.Builder()

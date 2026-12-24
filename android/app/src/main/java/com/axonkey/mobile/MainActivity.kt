@@ -73,9 +73,16 @@ class MainActivity : ComponentActivity() {
     private val mainHandler = Handler(Looper.getMainLooper())
     @Volatile
     private var lastNetworkHandle: Long? = null
+    @Volatile
+    private var pendingNetworkChangedWhilePaused = false
     private val notifyNetworkChangedRunnable = Runnable {
-        if (!isDestroyed && isActivityResumed) {
-            emitJs("window.__axonkeyNativeOnNetworkChanged && window.__axonkeyNativeOnNetworkChanged();")
+        if (!isDestroyed) {
+            if (isActivityResumed) {
+                pendingNetworkChangedWhilePaused = false
+                emitJs("window.__axonkeyNativeOnNetworkChanged && window.__axonkeyNativeOnNetworkChanged();")
+            } else {
+                pendingNetworkChangedWhilePaused = true
+            }
         }
     }
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
@@ -564,6 +571,11 @@ class MainActivity : ComponentActivity() {
         gyroController.setDisplayRotation(currentDisplayRotation())
         gyroController.onResume()
         emitJs("window.__axonkeyNativeOnLifecycle && window.__axonkeyNativeOnLifecycle('resumed');")
+        if (pendingNetworkChangedWhilePaused) {
+            pendingNetworkChangedWhilePaused = false
+            mainHandler.removeCallbacks(notifyNetworkChangedRunnable)
+            mainHandler.postDelayed(notifyNetworkChangedRunnable, 200L)
+        }
     }
 
     override fun onDestroy() {

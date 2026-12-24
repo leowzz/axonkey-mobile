@@ -97,6 +97,9 @@ describe('useMobileStore (LAN Auto-Discovery, Live Telemetry & Contextual Edit S
       }
       window.__axonkeyNativeOnClose?.(1006, 'network_drop')
       expect(window.AxonkeyNative!.discoverLanHosts).toHaveBeenCalledWith(600)
+      // A single same-LAN scan that misses pc-a must not immediately hijack onto pc-b
+      store.applyDiscoveredHosts([{ ...other, port: 50123 }])
+      expect(useMobileStore.getState().hostId).toBe(host.hostId)
       store.applyDiscoveredHosts([
         { ...other, port: 50123 },
         { ...host, port: 50123 },
@@ -112,6 +115,69 @@ describe('useMobileStore (LAN Auto-Discovery, Live Telemetry & Contextual Edit S
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  it('switches to a same-LAN fallback host only after two consecutive scans without the selected host', () => {
+    const pcA = {
+      hostId: 'pc-a',
+      hostName: 'Desk A',
+      addrs: ['192.168.1.10:49672'],
+      caCertDerB64: 'CERT_A',
+      peerId: 'peer-a',
+      peerToken: 'token-a',
+      lastConnectedAt: 2000,
+    }
+    const pcB = {
+      hostId: 'pc-b',
+      hostName: 'Desk B',
+      addrs: ['192.168.1.20:49672'],
+      caCertDerB64: 'CERT_B',
+      peerId: 'peer-b',
+      peerToken: 'token-b',
+      lastConnectedAt: 1000,
+    }
+    saveHostProfile(pcB)
+    const saved = saveHostProfile(pcA)
+    useMobileStore.setState({
+      savedHosts: saved,
+      phase: 'disconnected',
+      hostId: null,
+      connectingHostAddr: null,
+    })
+
+    const store = useMobileStore.getState()
+    store.connectSavedHost(pcA)
+    store.applyDiscoveredHosts([{ hostId: 'pc-b', hostName: 'Desk B', port: 49672, addrs: ['192.168.1.20:49672'] }])
+    expect(useMobileStore.getState().hostId).toBe('pc-a')
+
+    store.applyDiscoveredHosts([{ hostId: 'pc-b', hostName: 'Desk B', port: 49672, addrs: ['192.168.1.20:49672'] }])
+    expect(useMobileStore.getState().hostId).toBe('pc-b')
+    expect(connectUrls.at(-1)).toBe('wss://192.168.1.20:49672/ws')
+  })
+
+  it('triggers LAN discovery on resume even when active over Tailscale so background Wi-Fi switch hands over', () => {
+    const officeMini = {
+      hostId: 'office-mini',
+      hostName: 'Mac mini',
+      addrs: ['100.80.0.32:49672'],
+      caCertDerB64: 'CERT_MINI',
+      peerId: 'peer-mini',
+      peerToken: 'token-mini',
+      lastConnectedAt: 2000,
+    }
+    const saved = saveHostProfile(officeMini)
+    const store = useMobileStore.getState()
+    store.init()
+    useMobileStore.setState({
+      savedHosts: saved,
+      phase: 'active',
+      hostId: 'office-mini',
+      connectingHostAddr: '100.80.0.32:49672',
+      voiceSessionState: 'idle',
+    })
+    vi.mocked(window.AxonkeyNative!.discoverLanHosts!).mockClear()
+    window.__axonkeyNativeOnLifecycle?.('resumed')
+    expect(window.AxonkeyNative!.discoverLanHosts).toHaveBeenCalledWith(600)
   })
 
   it('auto-switches to another paired host discovered on the current LAN when the previous host is absent', () => {
@@ -357,9 +423,8 @@ describe('useMobileStore (LAN Auto-Discovery, Live Telemetry & Contextual Edit S
     const store = useMobileStore.getState()
     store.init()
 
-    // Auto flip-to-rear is opt-in by default so non-rooted / standard devices never spin up FGS or su
-    expect(useMobileStore.getState().localFeel.flipToRearEnabled).toBe(false)
-    useMobileStore.getState().updateLocalFeel({ flipToRearEnabled: true })
+    // On xiaomiRear devices with rear display, auto flip-to-rear defaults to enabled out of the box
+    expect(useMobileStore.getState().localFeel.flipToRearEnabled).toBe(true)
 
     // Background flip arrives before WSS handshake finishes
     window.__axonkeyNativeOnRearFlipTriggered?.(101)
@@ -427,12 +492,20 @@ describe('useMobileStore (LAN Auto-Discovery, Live Telemetry & Contextual Edit S
       rearFlipEnabled: false,
     })
 
-    // Re-enabling flip and then receiving root denial rolls localFeel.flipToRearEnabled back to false
+    // Re-enabling flip and receiving root=false keeps user toggle intent intact while gating desktop capability off
     useMobileStore.getState().updateLocalFeel({ flipToRearEnabled: true })
     expect(useMobileStore.getState().localFeel.flipToRearEnabled).toBe(true)
     window.__axonkeyNativeOnRootAccessChanged?.(false)
     expect(useMobileStore.getState().hasRootAccess).toBe(false)
-    expect(useMobileStore.getState().localFeel.flipToRearEnabled).toBe(false)
+    expect(useMobileStore.getState().localFeel.flipToRearEnabled).toBe(true)
+    const latestCap = [...sentMessages]
+      .reverse()
+      .find((m) => m.type === 'client.capabilities')
+    expect(latestCap).toEqual({
+      type: 'client.capabilities',
+      sessionId: 'sess-flip',
+      rearFlipEnabled: false,
+    })
   })
 
   it('surfaces native error toasts even before any host connection is initiated', () => {

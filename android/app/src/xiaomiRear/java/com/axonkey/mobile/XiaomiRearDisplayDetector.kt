@@ -6,41 +6,29 @@ import android.os.Build
 import android.view.Display
 
 /**
- * Strict hardware and ROM detector for Xiaomi secondary rear displays (e.g. Xiaomi 17 Pro).
+ * Hardware detector for Xiaomi secondary rear displays (e.g. Xiaomi 17 Pro) in the `xiaomiRear`
+ * edition.
  *
- * Requires Xiaomi manufacturer/brand, Xiaomi's `com.xiaomi.subscreencenter` system package,
- * and a compact secondary presentation display so external monitors, wireless cast displays,
- * and non-Xiaomi foldables never trigger rear-screen monitoring or root probes.
+ * Avoids `PackageManager.getPackageInfo` queries against system packages because HyperOS privacy
+ * restrictions (`GET_INSTALLED_APPS`) can deny those lookups and permanently hide rear-display
+ * controls. Trusts `displayId == 1` presentation displays (the built-in rear subscreen) while
+ * still filtering out oversized external monitors on higher display IDs.
  */
 internal object XiaomiRearDisplayDetector {
     const val INVALID_DISPLAY_ID = -1
     const val PREFERRED_REAR_DISPLAY_ID = 1
-    private const val SUBSCREEN_PACKAGE = "com.xiaomi.subscreencenter"
-    private const val MAX_REAR_SHORT_EDGE_PX = 900
-
-    @Volatile
-    private var cachedSubScreenPkgInstalled: Boolean? = null
+    private const val MAX_FALLBACK_REAR_SHORT_EDGE_PX = 900
 
     fun isXiaomiManufacturer(): Boolean {
         val manufacturer = Build.MANUFACTURER.orEmpty()
         val brand = Build.BRAND.orEmpty()
         return manufacturer.equals("Xiaomi", ignoreCase = true) ||
-            brand.equals("Xiaomi", ignoreCase = true)
+            brand.equals("Xiaomi", ignoreCase = true) ||
+            brand.equals("Redmi", ignoreCase = true) ||
+            brand.equals("POCO", ignoreCase = true)
     }
 
-    fun hasSubScreenCenterPackage(context: Context): Boolean {
-        cachedSubScreenPkgInstalled?.let { return it }
-        val installed = runCatching {
-            context.packageManager.getPackageInfo(SUBSCREEN_PACKAGE, 0)
-            true
-        }.getOrDefault(false)
-        cachedSubScreenPkgInstalled = installed
-        return installed
-    }
-
-    fun findRearDisplayId(context: Context, displayManager: DisplayManager?): Int {
-        if (!isXiaomiManufacturer()) return INVALID_DISPLAY_ID
-        if (!hasSubScreenCenterPackage(context)) return INVALID_DISPLAY_ID
+    fun findRearDisplayId(@Suppress("UNUSED_PARAMETER") context: Context, displayManager: DisplayManager?): Int {
         val displays = displayManager?.displays ?: return INVALID_DISPLAY_ID
 
         var fallbackId = INVALID_DISPLAY_ID
@@ -48,21 +36,19 @@ internal object XiaomiRearDisplayDetector {
             val id = display.displayId
             if (id == Display.DEFAULT_DISPLAY || id < 0) continue
             if (display.flags and Display.FLAG_PRESENTATION == 0) continue
-            if (!isLikelyRearSubscreenDisplay(display)) continue
             if (id == PREFERRED_REAR_DISPLAY_ID) return id
-            if (fallbackId == INVALID_DISPLAY_ID) fallbackId = id
+            if (fallbackId == INVALID_DISPLAY_ID && isLikelyRearSubscreenDisplay(display)) {
+                fallbackId = id
+            }
         }
         return fallbackId
     }
 
     private fun isLikelyRearSubscreenDisplay(display: Display): Boolean {
-        val mode = runCatching { display.mode }.getOrNull()
-            ?: return display.displayId == PREFERRED_REAR_DISPLAY_ID
+        val mode = runCatching { display.mode }.getOrNull() ?: return true
         val width = mode.physicalWidth
         val height = mode.physicalHeight
-        if (width <= 0 || height <= 0) {
-            return display.displayId == PREFERRED_REAR_DISPLAY_ID
-        }
-        return minOf(width, height) <= MAX_REAR_SHORT_EDGE_PX
+        if (width <= 0 || height <= 0) return true
+        return minOf(width, height) <= MAX_FALLBACK_REAR_SHORT_EDGE_PX
     }
 }

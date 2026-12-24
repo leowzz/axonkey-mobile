@@ -51,6 +51,7 @@ import {
   querySystemDarkMode,
   removeHostProfile,
   resolveEffectiveTheme,
+  sameLanSubnet24,
   saveCachedDeckSnapshot,
   saveHostProfile,
   saveLocalFeelPreferences,
@@ -277,6 +278,8 @@ let lastVolCaptureActive: boolean | null = null
 let lastVolCaptureMode: VolumeKeyMouseMode | null = null
 let lastHandledRearFlipEventId = 0
 let pendingRearFlipEvent: { eventId: number; expiresAtMs: number } | null = null
+let sameLanSwitchCandidate: { hostId: string; misses: number } | null = null
+let networkChangedPendingSwitch = false
 
 function computeShouldCaptureVolumeKeys(state: MobileStoreState): boolean {
   if (appPausedRuntime || textInputFocusedRuntime) return false
@@ -757,14 +760,10 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
 
         window.__axonkeyNativeOnRootAccessChanged = (hasRoot) => {
           const nextRoot = Boolean(hasRoot)
-          const cur = get()
-          if (cur.hasRootAccess !== nextRoot) {
+          if (get().hasRootAccess !== nextRoot) {
             set({ hasRootAccess: nextRoot })
           }
-          if (!nextRoot && cur.localFeel.flipToRearEnabled) {
-            const merged = { ...cur.localFeel, flipToRearEnabled: false }
-            saveLocalFeelPreferences(merged)
-            set({ localFeel: merged })
+          if (!nextRoot) {
             pendingRearFlipEvent = null
           }
           syncRearFlipCapability(get())
@@ -795,7 +794,11 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
             queueRearFlipTrigger(pendingFlipId)
           }
           const s = get()
-          if (s.savedHosts.length > 0 && s.phase !== 'active') {
+          const activeOnTailscale =
+            s.phase === 'active' &&
+            s.connectingHostAddr != null &&
+            isTailscaleOrCgnatAddr(s.connectingHostAddr)
+          if (s.savedHosts.length > 0 && (s.phase !== 'active' || activeOnTailscale)) {
             discoverNativeLanHosts(600)
           }
         }
@@ -849,6 +852,8 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
 
         window.__axonkeyNativeOnNetworkChanged = () => {
           if (appPausedRuntime) return
+          networkChangedPendingSwitch = true
+          sameLanSwitchCandidate = null
           if (get().savedHosts.length > 0) {
             discoverNativeLanHosts(650)
           }
@@ -866,6 +871,8 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
     },
 
     connectSavedHost: (host) => {
+      sameLanSwitchCandidate = null
+      networkChangedPendingSwitch = false
       const client = ensureClient()
       const orderedAddrs = orderHostAddrsLanFirst(host.addrs)
       const refreshed: SavedHostProfile = {
@@ -892,6 +899,8 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
     },
 
     pairFromOffer: (offer) => {
+      sameLanSwitchCandidate = null
+      networkChangedPendingSwitch = false
       const client = ensureClient()
       const orderedAddrs = orderHostAddrsLanFirst(offer.addrs)
       const normalizedOffer: PairingOfferQr = {
@@ -988,6 +997,8 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
       if (!connectingHostAddr) return
 
       if (currentOnline) {
+        sameLanSwitchCandidate = null
+        networkChangedPendingSwitch = false
         // An unchanged discovery result must not restart the reconnect backoff.
         if (currentOnline.addrs[0] !== connectingHostAddr) {
           get().connectSavedHost(currentOnline)
@@ -995,9 +1006,25 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
         return
       }
 
-      // Current target host is not reachable on this LAN; auto-switch to the most recent
-      // paired host that just responded on the local network.
-      get().connectSavedHost(onlineSaved[0])
+      // Current target host did not respond on this LAN scan.
+      // Switch immediately when moving across subnets, after a network change, or from Tailscale.
+      // When both hosts share the same /24 LAN, require two consecutive absent scans to avoid
+      // jumping to a neighboring PC on a single dropped UDP packet or brief host restart.
+      const candidate = onlineSaved[0]
+      const candidateAddr = candidate.addrs[0] ?? ''
+      const sameSubnet = sameLanSubnet24(connectingHostAddr, candidateAddr)
+      if (networkChangedPendingSwitch || !sameSubnet) {
+        get().connectSavedHost(candidate)
+        return
+      }
+      const nextMisses =
+        sameLanSwitchCandidate && sameLanSwitchCandidate.hostId === candidate.hostId
+          ? sameLanSwitchCandidate.misses + 1
+          : 1
+      sameLanSwitchCandidate = { hostId: candidate.hostId, misses: nextMisses }
+      if (nextMisses >= 2) {
+        get().connectSavedHost(candidate)
+      }
     },
 
     forgetHost: (hostId) => {
@@ -1009,6 +1036,8 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
     },
 
     disconnect: () => {
+      sameLanSwitchCandidate = null
+      networkChangedPendingSwitch = false
       setVoiceRecordingActive(false)
       setNativeGyroClutch(false)
       setNativeGyroConfig('off', get().localFeel.gyroSensitivity)

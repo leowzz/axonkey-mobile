@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useState } from 'react'
+import { useEffect, useState } from 'react'
 import {
   AlertTriangle,
   ArrowDown,
@@ -24,6 +24,7 @@ import { PageZoneRenderer } from './components/PageZoneRenderer'
 import { PairingSheet } from './components/PairingSheet'
 import { PointerHelpSheet } from './components/PointerHelpSheet'
 import { PointerSettingsSheet } from './components/PointerSettingsSheet'
+import { RearVoiceDeck } from './components/RearVoiceDeck'
 import { TileStyleSheet } from './components/TileStyleSheet'
 import { TrackpadSurface } from './components/TrackpadSurface'
 import { VersionCompatSheet } from './components/VersionCompatSheet'
@@ -40,10 +41,6 @@ import type { DeckZoneKind, MobileDeckPage } from './protocol/types'
 import { useMobileStore, type WorkspaceMode } from './state/useMobileStore'
 import { DEFAULT_MOBILE_DECK } from './transport/defaultDeck'
 import { triggerHaptic } from './transport/nativeBridge'
-
-const RearVoiceDeck = lazy(() =>
-  import('./components/RearVoiceDeck').then((m) => ({ default: m.RearVoiceDeck })),
-)
 
 function readViewportSize(): { width: number; height: number } {
   if (typeof window === 'undefined') return { width: 390, height: 844 }
@@ -147,11 +144,7 @@ export function App() {
   }, [layoutEditing])
 
   if (isRearDisplay) {
-    return (
-      <Suspense fallback={<div className="h-full w-full bg-black" />}>
-        <RearVoiceDeck />
-      </Suspense>
-    )
+    return <RearVoiceDeck />
   }
 
   const isWideViewport = viewport.width > viewport.height

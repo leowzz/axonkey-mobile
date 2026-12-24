@@ -254,12 +254,22 @@ interface LegacyStoredFeel extends Partial<LocalFeelPreferences> {
   preferredPointerSubMode?: 'trackpad' | 'relative' | 'absolute'
 }
 
+export function resolveDefaultFlipToRearEnabled(): boolean {
+  if (typeof window === 'undefined') return false
+  return getNativeAppVersionInfo().releaseChannel === 'xiaomi-rear' || hasNativeRearDisplay()
+}
+
 export function loadLocalFeelPreferences(): LocalFeelPreferences {
   const defaultName = getDefaultPhoneName()
-  if (typeof window === 'undefined') return { ...DEFAULT_LOCAL_FEEL, deviceName: defaultName }
+  const defaultFlipToRear = resolveDefaultFlipToRearEnabled()
+  if (typeof window === 'undefined') {
+    return { ...DEFAULT_LOCAL_FEEL, deviceName: defaultName, flipToRearEnabled: defaultFlipToRear }
+  }
   try {
     const raw = window.localStorage.getItem(LOCAL_FEEL_STORAGE_KEY)
-    if (!raw) return { ...DEFAULT_LOCAL_FEEL, deviceName: defaultName }
+    if (!raw) {
+      return { ...DEFAULT_LOCAL_FEEL, deviceName: defaultName, flipToRearEnabled: defaultFlipToRear }
+    }
     const parsed = JSON.parse(raw) as LegacyStoredFeel
     const rawName = typeof parsed.deviceName === 'string' ? parsed.deviceName.trim() : ''
 
@@ -330,7 +340,7 @@ export function loadLocalFeelPreferences(): LocalFeelPreferences {
       flipToRearEnabled:
         typeof parsed.flipToRearEnabled === 'boolean'
           ? parsed.flipToRearEnabled
-          : DEFAULT_LOCAL_FEEL.flipToRearEnabled,
+          : defaultFlipToRear,
       voiceTriggerMode:
         parsed.voiceTriggerMode === 'hold' ||
         parsed.voiceTriggerMode === 'toggle' ||
@@ -863,10 +873,10 @@ export function discoverNativeLanHosts(timeoutMs = 600): boolean {
   return false
 }
 
-export function isTailscaleOrCgnatAddr(addr: string): boolean {
+function parseIpv4Octets(addr: string): [number, number, number, number] | null {
   const host = addr.trim().split(':')[0] ?? ''
   const parts = host.split('.')
-  if (parts.length !== 4) return false
+  if (parts.length !== 4) return null
   const a = Number(parts[0])
   const b = Number(parts[1])
   const c = Number(parts[2])
@@ -885,9 +895,28 @@ export function isTailscaleOrCgnatAddr(addr: string): boolean {
     d < 0 ||
     d > 255
   ) {
+    return null
+  }
+  return [a, b, c, d]
+}
+
+export function isTailscaleOrCgnatAddr(addr: string): boolean {
+  const octets = parseIpv4Octets(addr)
+  if (!octets) return false
+  return octets[0] === 100 && octets[1] >= 64 && octets[1] <= 127
+}
+
+export function sameLanSubnet24(addrA: string, addrB: string): boolean {
+  const a = parseIpv4Octets(addrA)
+  const b = parseIpv4Octets(addrB)
+  if (!a || !b) return false
+  if (
+    (a[0] === 100 && a[1] >= 64 && a[1] <= 127) ||
+    (b[0] === 100 && b[1] >= 64 && b[1] <= 127)
+  ) {
     return false
   }
-  return a === 100 && b >= 64 && b <= 127
+  return a[0] === b[0] && a[1] === b[1] && a[2] === b[2]
 }
 
 export function orderHostAddrsLanFirst(addrs: string[]): string[] {

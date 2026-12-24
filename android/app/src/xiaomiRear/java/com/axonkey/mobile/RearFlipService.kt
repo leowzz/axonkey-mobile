@@ -87,7 +87,7 @@ object RearFlipRuntime {
     fun readPersistedFlipEnabled(context: Context): Boolean =
         context.applicationContext
             .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .getBoolean(PREF_FLIP_ENABLED, false)
+            .getBoolean(PREF_FLIP_ENABLED, true)
 
     fun writePersistedFlipEnabled(context: Context, enabled: Boolean) {
         context.applicationContext
@@ -209,6 +209,8 @@ class RearFlipService : Service(), SensorEventListener {
 
     override fun onCreate() {
         super.onCreate()
+        RearFlipRuntime.flipMonitoringEnabled =
+            RearFlipRuntime.readPersistedFlipEnabled(applicationContext)
         displayManager = getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
         keyguardManager = getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
         sensorManager = getSystemService(Context.SENSOR_SERVICE) as? SensorManager
@@ -253,14 +255,18 @@ class RearFlipService : Service(), SensorEventListener {
                 triggerMoveToMain(automatic = automatic, forceMoveToMain = !automatic)
             }
             else -> {
-                if (!RearFlipRuntime.flipMonitoringEnabled || !hasRearDisplay() || !RearFlipRuntime.hasRootAccess) {
+                if (!RearFlipRuntime.flipMonitoringEnabled || !hasRearDisplay()) {
                     stopSelf()
                     return START_NOT_STICKY
                 }
                 syncSensorPowerState()
             }
         }
-        return START_NOT_STICKY
+        return if (RearFlipRuntime.flipMonitoringEnabled && hasRearDisplay()) {
+            START_STICKY
+        } else {
+            START_NOT_STICKY
+        }
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -297,7 +303,7 @@ class RearFlipService : Service(), SensorEventListener {
     }
 
     private fun shouldMonitorFlip(): Boolean {
-        if (!RearFlipRuntime.flipMonitoringEnabled || !RearFlipRuntime.hasRootAccess) return false
+        if (!RearFlipRuntime.flipMonitoringEnabled) return false
         if (moveInFlight || RearFlipRuntime.isTransferring()) return true
         if (RearFlipRuntime.isMainActivityOnRear && RearFlipRuntime.isMainActivityResumed) {
             return isRearDisplayOn()
@@ -472,7 +478,7 @@ class RearFlipService : Service(), SensorEventListener {
     }
 
     private fun stopIfMonitoringDisabled() {
-        if (!moveInFlight && (!RearFlipRuntime.flipMonitoringEnabled || !RearFlipRuntime.hasRootAccess)) {
+        if (!moveInFlight && !RearFlipRuntime.flipMonitoringEnabled) {
             stopSelf()
         }
     }
@@ -519,6 +525,12 @@ class RearFlipService : Service(), SensorEventListener {
                         RearFlipRuntime.transferringUntilMs = 0L
                         if (result.rootUnavailable) {
                             RearFlipRuntime.updateRootAccess(false)
+                            // Avoid busy-spinning su when unrooted while leaving posture armed for explicit retry.
+                            RearFlipRuntime.cooldownUntilMs =
+                                SystemClock.elapsedRealtime() + ROOT_DENIED_COOLDOWN_MS
+                        } else {
+                            // Allow retry on next flip if a transient shell error occurred.
+                            lastStablePosture = FlipPosture.NEUTRAL
                         }
                         if (!automatic) {
                             notifyResult(false, true, result.error ?: "切屏失败，请检查 Root 权限")
@@ -805,7 +817,7 @@ class RearFlipService : Service(), SensorEventListener {
             "am start --display $rearId -n com.xiaomi.subscreencenter/com.xiaomi.subscreencenter.SubScreenLauncher >/dev/null 2>&1"
         val cmd = if (restoreComponent != null) {
             val quotedRestore = shellQuote(restoreComponent)
-            "$dismissRear && " +
+            "$dismissRear; " +
                 "((am start --display 0 -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -f 0x10200000 -n $quotedRestore >/dev/null 2>&1 || " +
                 "am start --display 0 -f 0x10020000 -n $quotedRestore >/dev/null 2>&1) || true)"
         } else {
@@ -859,14 +871,11 @@ class RearFlipService : Service(), SensorEventListener {
                 RearFlipRuntime.updateRootAccess(true)
                 ShellResult(true, output = output)
             } else {
-                val rootDenied = exitCode == 13 ||
-                    exitCode == 126 ||
+                val rootDenied = exitCode == 126 ||
                     exitCode == 127 ||
-                    output.contains("permission denied", ignoreCase = true) ||
-                    output.contains("access denied", ignoreCase = true) ||
-                    output.contains("not allowed", ignoreCase = true) ||
                     output.contains("su:", ignoreCase = true) ||
-                    output.contains("inaccessible", ignoreCase = true)
+                    (output.contains("permission denied", ignoreCase = true) && output.contains("su", ignoreCase = true)) ||
+                    (output.contains("access denied", ignoreCase = true) && output.contains("su", ignoreCase = true))
                 val hint = if (output.isEmpty()) "请确认已给 Axonkey 授予 Root 权限" else output.take(120)
                 ShellResult(false, output = output, error = hint, rootUnavailable = rootDenied)
             }
@@ -940,6 +949,7 @@ class RearFlipService : Service(), SensorEventListener {
         private const val FLIP_TO_REAR_HOLD_MS = 220L
         private const val FLIP_TO_MAIN_HOLD_MS = 260L
         private const val AUTO_FLIP_COOLDOWN_MS = 850L
+        private const val ROOT_DENIED_COOLDOWN_MS = 10_000L
         private const val TRANSFER_GRACE_MS = 1200L
         private const val SENSOR_SAMPLING_PERIOD_US = 100_000
         private const val SENSOR_BATCH_LATENCY_US = 200_000

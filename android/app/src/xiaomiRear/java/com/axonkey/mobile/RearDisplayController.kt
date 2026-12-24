@@ -62,11 +62,6 @@ class RearDisplayController(
 
     private val rootAccessChangedCb: (Boolean) -> Unit = { hasRoot ->
         mainHandler.post {
-            if (!hasRoot && flipEnabled) {
-                flipEnabled = false
-                RearFlipRuntime.flipMonitoringEnabled = false
-                RearFlipRuntime.writePersistedFlipEnabled(activity.applicationContext, false)
-            }
             syncBackgroundService()
             onRootAccessChanged(hasRoot)
         }
@@ -113,17 +108,8 @@ class RearDisplayController(
         RearFlipRuntime.flipMonitoringEnabled = enabled
         RearFlipRuntime.writePersistedFlipEnabled(activity.applicationContext, enabled)
         mainHandler.post {
-            if (!enabled) {
-                syncBackgroundService()
-                return@post
-            }
-            if (!hasRearDisplay()) {
-                syncBackgroundService()
-                return@post
-            }
-            if (RearFlipRuntime.hasRootAccess) {
-                syncBackgroundService()
-            } else {
+            syncBackgroundService()
+            if (enabled && hasRearDisplay() && !RearFlipRuntime.hasRootAccess) {
                 probeRootAccessAsync(force = newlyEnabled, notifyDeniedOnFailure = newlyEnabled)
             }
         }
@@ -153,8 +139,9 @@ class RearDisplayController(
         RearFlipRuntime.isMainActivityResumed = true
         syncCurrentDisplay()
         syncBackgroundService()
-        if (flipEnabled && hasRearDisplay() && !RearFlipRuntime.hasRootAccess && !rootProbeCompleted) {
-            probeRootAccessAsync(force = false, notifyDeniedOnFailure = false)
+        if (flipEnabled && hasRearDisplay() && !RearFlipRuntime.hasRootAccess) {
+            // Re-probe on resume so granting Root in KernelSU/Magisk takes effect immediately.
+            probeRootAccessAsync(force = true, notifyDeniedOnFailure = false)
         }
     }
 
@@ -211,14 +198,12 @@ class RearDisplayController(
                 rootProbeInFlight.set(false)
                 RearFlipRuntime.updateRootAccess(granted)
                 mainHandler.post {
-                    if (!granted && flipEnabled) {
-                        flipEnabled = false
-                        RearFlipRuntime.flipMonitoringEnabled = false
-                        RearFlipRuntime.writePersistedFlipEnabled(activity.applicationContext, false)
-                        onRootAccessChanged(false)
-                        if (notifyDeniedOnFailure) {
-                            onMoveFeedback(false, true, "未检测到 Root 权限，无法启用后台翻转切屏")
-                        }
+                    if (!granted && flipEnabled && notifyDeniedOnFailure) {
+                        onMoveFeedback(
+                            false,
+                            true,
+                            "未检测到 Root 权限，请在 Magisk / KernelSU 中为 Axonkey 授权",
+                        )
                     }
                     syncBackgroundService()
                 }
@@ -249,7 +234,7 @@ class RearDisplayController(
     }
 
     private fun syncBackgroundService() {
-        if (flipEnabled && hasRearDisplay() && RearFlipRuntime.hasRootAccess) {
+        if (flipEnabled && hasRearDisplay()) {
             RearFlipService.startMonitoring(activity.applicationContext)
         } else if (!RearFlipRuntime.isTransferring() && !RearFlipRuntime.isMoveInFlight) {
             RearFlipService.stopMonitoring(activity.applicationContext)
