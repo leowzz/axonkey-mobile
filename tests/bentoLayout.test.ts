@@ -292,9 +292,21 @@ describe('bentoLayout — Plan B Circular Clickpad Ring, Corner Rescue & Dense P
     ])
     expect(gestureTrackpad.zones?.[1]).toMatchObject({
       pointerMode: 'trackpad',
-      padHeight: 'tall',
+      padHeight: 'fill',
       showButtons: true,
     })
     expect(gestureTrackpad.tiles.slice(-2).map((t) => t.label)).toEqual(['删除', '回车'])
+
+    const normalizedFill = normalizePageZones({
+      ...gestureTrackpad,
+      zones: [
+        { ...gestureTrackpad.zones![0], padHeight: 'fill' },
+        gestureTrackpad.zones![1],
+        gestureTrackpad.zones![2],
+        gestureTrackpad.zones![3],
+      ],
+    })
+    expect(normalizedFill[0].padHeight).toBe('fill')
+    expect(normalizedFill[1].padHeight).toBe('fill')
   })
 })

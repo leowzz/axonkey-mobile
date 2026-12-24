@@ -165,6 +165,7 @@ export class MobileSessionClient {
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null
   private allowAutoReconnect = true
   private hidden = false
+  private rearFlipEnabled = false
   private readonly now: () => number
   private reqCounter = 1
 
@@ -189,6 +190,19 @@ export class MobileSessionClient {
         type: 'client.rename',
         sessionId: this.sessionId,
         deviceName: this.deviceName,
+      })
+    }
+  }
+
+  setRearFlipEnabled(enabled: boolean): void {
+    const next = Boolean(enabled)
+    if (next === this.rearFlipEnabled) return
+    this.rearFlipEnabled = next
+    if (this.phase === 'active' && this.sessionId) {
+      this.sendRaw({
+        type: 'client.capabilities',
+        sessionId: this.sessionId,
+        rearFlipEnabled: next,
       })
     }
   }
@@ -656,6 +670,7 @@ export class MobileSessionClient {
         peerId: host.peerId,
         peerToken: host.peerToken,
         deviceName: this.deviceName,
+        rearFlipEnabled: this.rearFlipEnabled,
         ...buildClientVersionHandshake(),
       })
     })
@@ -704,6 +719,7 @@ export class MobileSessionClient {
             peerId: profile.peerId,
             peerToken: profile.peerToken,
             deviceName: this.deviceName,
+            rearFlipEnabled: this.rearFlipEnabled,
             ...buildClientVersionHandshake(),
           })
         } else if (msg.versionNotice) {

@@ -80,7 +80,7 @@ describe('useMobileStore (LAN Auto-Discovery, Live Telemetry & Contextual Edit S
     expect(JSON.parse(savedCredentialsJson)[0].addrs).toEqual(['192.168.1.88:59876'])
   })
 
-  it('keeps the selected host and retry delay when a LAN scan returns during backoff', () => {
+  it('keeps the selected host and retry delay when the same host stays discovered during backoff', () => {
     vi.useFakeTimers()
     try {
       const host = {
@@ -97,9 +97,14 @@ describe('useMobileStore (LAN Auto-Discovery, Live Telemetry & Contextual Edit S
       }
       window.__axonkeyNativeOnClose?.(1006, 'network_drop')
       expect(window.AxonkeyNative!.discoverLanHosts).toHaveBeenCalledWith(600)
+      // A single same-LAN scan that misses pc-a must not immediately hijack onto pc-b
       store.applyDiscoveredHosts([{ ...other, port: 50123 }])
       expect(useMobileStore.getState().hostId).toBe(host.hostId)
-      store.applyDiscoveredHosts([{ ...host, port: 50123 }])
+      store.applyDiscoveredHosts([
+        { ...other, port: 50123 },
+        { ...host, port: 50123 },
+      ])
+      expect(useMobileStore.getState().hostId).toBe(host.hostId)
       vi.advanceTimersByTime(1499)
       expect(connectUrls).toHaveLength(3)
       vi.advanceTimersByTime(1)
@@ -110,6 +115,162 @@ describe('useMobileStore (LAN Auto-Discovery, Live Telemetry & Contextual Edit S
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  it('switches to a same-LAN fallback host only after two consecutive scans without the selected host', () => {
+    const pcA = {
+      hostId: 'pc-a',
+      hostName: 'Desk A',
+      addrs: ['192.168.1.10:49672'],
+      caCertDerB64: 'CERT_A',
+      peerId: 'peer-a',
+      peerToken: 'token-a',
+      lastConnectedAt: 2000,
+    }
+    const pcB = {
+      hostId: 'pc-b',
+      hostName: 'Desk B',
+      addrs: ['192.168.1.20:49672'],
+      caCertDerB64: 'CERT_B',
+      peerId: 'peer-b',
+      peerToken: 'token-b',
+      lastConnectedAt: 1000,
+    }
+    saveHostProfile(pcB)
+    const saved = saveHostProfile(pcA)
+    useMobileStore.setState({
+      savedHosts: saved,
+      phase: 'disconnected',
+      hostId: null,
+      connectingHostAddr: null,
+    })
+
+    const store = useMobileStore.getState()
+    store.connectSavedHost(pcA)
+    store.applyDiscoveredHosts([{ hostId: 'pc-b', hostName: 'Desk B', port: 49672, addrs: ['192.168.1.20:49672'] }])
+    expect(useMobileStore.getState().hostId).toBe('pc-a')
+
+    store.applyDiscoveredHosts([{ hostId: 'pc-b', hostName: 'Desk B', port: 49672, addrs: ['192.168.1.20:49672'] }])
+    expect(useMobileStore.getState().hostId).toBe('pc-b')
+    expect(connectUrls.at(-1)).toBe('wss://192.168.1.20:49672/ws')
+  })
+
+  it('triggers LAN discovery on resume even when active over Tailscale so background Wi-Fi switch hands over', () => {
+    const officeMini = {
+      hostId: 'office-mini',
+      hostName: 'Mac mini',
+      addrs: ['100.80.0.32:49672'],
+      caCertDerB64: 'CERT_MINI',
+      peerId: 'peer-mini',
+      peerToken: 'token-mini',
+      lastConnectedAt: 2000,
+    }
+    const saved = saveHostProfile(officeMini)
+    const store = useMobileStore.getState()
+    store.init()
+    useMobileStore.setState({
+      savedHosts: saved,
+      phase: 'active',
+      hostId: 'office-mini',
+      connectingHostAddr: '100.80.0.32:49672',
+      voiceSessionState: 'idle',
+    })
+    vi.mocked(window.AxonkeyNative!.discoverLanHosts!).mockClear()
+    window.__axonkeyNativeOnLifecycle?.('resumed')
+    expect(window.AxonkeyNative!.discoverLanHosts).toHaveBeenCalledWith(600)
+  })
+
+  it('auto-switches to another paired host discovered on the current LAN when the previous host is absent', () => {
+    const officeMini = {
+      hostId: 'office-mini',
+      hostName: 'Mac mini',
+      addrs: ['10.10.0.32:49672', '100.80.0.32:49672'],
+      caCertDerB64: 'CERT_MINI',
+      peerId: 'peer-mini',
+      peerToken: 'token-mini',
+      lastConnectedAt: 2000,
+    }
+    const homeSdt = {
+      hostId: 'home-sdt',
+      hostName: 'Home PC',
+      addrs: ['192.168.177.20:49672', '100.80.0.20:49672'],
+      caCertDerB64: 'CERT_SDT',
+      peerId: 'peer-sdt',
+      peerToken: 'token-sdt',
+      lastConnectedAt: 1000,
+    }
+    saveHostProfile(homeSdt)
+    const saved = saveHostProfile(officeMini)
+    useMobileStore.setState({
+      savedHosts: saved,
+      phase: 'disconnected',
+      hostId: null,
+      connectingHostAddr: null,
+    })
+
+    const store = useMobileStore.getState()
+    store.connectSavedHost(officeMini)
+    expect(useMobileStore.getState().hostId).toBe('office-mini')
+    expect(connectUrls.at(-1)).toBe('wss://10.10.0.32:49672/ws')
+
+    store.applyDiscoveredHosts([
+      {
+        hostId: 'home-sdt',
+        hostName: 'Home PC',
+        port: 49672,
+        addrs: ['100.80.0.20:49672', '192.168.177.20:49672'],
+      },
+    ])
+
+    expect(useMobileStore.getState().hostId).toBe('home-sdt')
+    expect(connectUrls.at(-1)).toBe('wss://192.168.177.20:49672/ws')
+    expect(useMobileStore.getState().savedHosts[0]?.hostId).toBe('home-sdt')
+    expect(useMobileStore.getState().savedHosts[0]?.addrs).toEqual([
+      '192.168.177.20:49672',
+      '100.80.0.20:49672',
+    ])
+  })
+
+  it('hands over from a remote Tailscale session to a local LAN paired host when idle', () => {
+    const officeMini = {
+      hostId: 'office-mini',
+      hostName: 'Mac mini',
+      addrs: ['100.80.0.32:49672'],
+      caCertDerB64: 'CERT_MINI',
+      peerId: 'peer-mini',
+      peerToken: 'token-mini',
+      lastConnectedAt: 2000,
+    }
+    const homeSdt = {
+      hostId: 'home-sdt',
+      hostName: 'Home PC',
+      addrs: ['192.168.177.20:49672'],
+      caCertDerB64: 'CERT_SDT',
+      peerId: 'peer-sdt',
+      peerToken: 'token-sdt',
+      lastConnectedAt: 1000,
+    }
+    saveHostProfile(homeSdt)
+    const saved = saveHostProfile(officeMini)
+    useMobileStore.setState({
+      savedHosts: saved,
+      phase: 'active',
+      hostId: 'office-mini',
+      connectingHostAddr: '100.80.0.32:49672',
+      voiceSessionState: 'idle',
+    })
+
+    useMobileStore.getState().applyDiscoveredHosts([
+      {
+        hostId: 'home-sdt',
+        hostName: 'Home PC',
+        port: 49672,
+        addrs: ['192.168.177.20:49672'],
+      },
+    ])
+
+    expect(useMobileStore.getState().hostId).toBe('home-sdt')
+    expect(connectUrls.at(-1)).toBe('wss://192.168.177.20:49672/ws')
   })
 
   it('does not open a connection when discovery finishes in the background', () => {
@@ -233,5 +394,123 @@ describe('useMobileStore (LAN Auto-Discovery, Live Telemetry & Contextual Edit S
 
     expect(useMobileStore.getState().deck.activePageId).toBe('custom-gesture-console')
     expect(useMobileStore.getState().deck.pages[0]?.name).toBe('手势触控台')
+  })
+
+  it('syncs rearFlipEnabled capability and dispatches mobile.flip once connected after background flip', () => {
+    const sentMessages: Array<Record<string, unknown>> = []
+    window.AxonkeyNative = {
+      ...window.AxonkeyNative!,
+      hasRearDisplay: vi.fn(() => true),
+      hasRootAccess: vi.fn(() => true),
+      setFlipToRearEnabled: vi.fn(),
+      sendWssText: vi.fn((raw: string) => {
+        sentMessages.push(JSON.parse(raw))
+        return true
+      }),
+    }
+
+    const host = {
+      hostId: 'pc-flip',
+      hostName: 'Mac Studio',
+      addrs: ['192.168.1.99:49672'],
+      caCertDerB64: 'CERT',
+      peerId: 'peer-flip',
+      peerToken: 'token-flip',
+      lastConnectedAt: 1000,
+    }
+    saveHostProfile(host)
+
+    const store = useMobileStore.getState()
+    store.init()
+
+    // On xiaomiRear devices with rear display, auto flip-to-rear defaults to enabled out of the box
+    expect(useMobileStore.getState().localFeel.flipToRearEnabled).toBe(true)
+
+    // Background flip arrives before WSS handshake finishes
+    window.__axonkeyNativeOnRearFlipTriggered?.(101)
+    // Duplicate eventId is ignored
+    window.__axonkeyNativeOnRearFlipTriggered?.(101)
+
+    store.connectSavedHost(host)
+    window.__axonkeyNativeOnOpen?.()
+
+    const authMsg = sentMessages.find((m) => m.type === 'client.auth')
+    expect(authMsg?.rearFlipEnabled).toBe(true)
+
+    // Complete server.ready -> queued mobile.flip fires automatically
+    window.__axonkeyNativeOnMessage?.(
+      JSON.stringify({
+        type: 'server.ready',
+        sessionId: 'sess-flip',
+        inputEpoch: 1,
+        inputGeneration: 1,
+        leaseId: 1,
+        leaseTtlMs: 750,
+        tickIntervalMs: 250,
+        hostId: host.hostId,
+        hostName: host.hostName,
+        capabilities: {
+          relativePointer: true,
+          textCommit: true,
+          audioPcm16: true,
+          platform: 'macos',
+        },
+        deckSnapshot: { ...DEFAULT_MOBILE_DECK, rearFlipEnabled: true },
+        deckRevision: 1,
+        context: { appId: null, appName: null, profileName: '默认' },
+        contextRevision: 1,
+      }),
+    )
+
+    const flipActivations = sentMessages.filter(
+      (m) => m.type === 'tile.activate' && m.tileId === 'mobile.flip',
+    )
+    expect(flipActivations).toHaveLength(1)
+    expect(flipActivations[0]?.gesture).toBe('tap')
+
+    // Unbound mobile.flip result must stay silent (no error toast / HUD alert)
+    window.__axonkeyNativeOnMessage?.(
+      JSON.stringify({
+        type: 'command.result',
+        requestId: flipActivations[0]?.requestId,
+        ok: false,
+        code: 'unbound_tile',
+        message: '该按键未绑定动作',
+      }),
+    )
+    expect(useMobileStore.getState().hudToast).toBeNull()
+    expect(useMobileStore.getState().errorToast).toBeNull()
+
+    // Toggling flipToRearEnabled off pushes client.capabilities live
+    useMobileStore.getState().updateLocalFeel({ flipToRearEnabled: false })
+    const capMsg = [...sentMessages]
+      .reverse()
+      .find((m) => m.type === 'client.capabilities')
+    expect(capMsg).toEqual({
+      type: 'client.capabilities',
+      sessionId: 'sess-flip',
+      rearFlipEnabled: false,
+    })
+
+    // Re-enabling flip and receiving root=false keeps user toggle intent intact while gating desktop capability off
+    useMobileStore.getState().updateLocalFeel({ flipToRearEnabled: true })
+    expect(useMobileStore.getState().localFeel.flipToRearEnabled).toBe(true)
+    window.__axonkeyNativeOnRootAccessChanged?.(false)
+    expect(useMobileStore.getState().hasRootAccess).toBe(false)
+    expect(useMobileStore.getState().localFeel.flipToRearEnabled).toBe(true)
+    const latestCap = [...sentMessages]
+      .reverse()
+      .find((m) => m.type === 'client.capabilities')
+    expect(latestCap).toEqual({
+      type: 'client.capabilities',
+      sessionId: 'sess-flip',
+      rearFlipEnabled: false,
+    })
+  })
+
+  it('surfaces native error toasts even before any host connection is initiated', () => {
+    useMobileStore.getState().init()
+    window.__axonkeyNativeOnError?.('未检测到 Root 权限，无法启用后台翻转切屏')
+    expect(useMobileStore.getState().errorToast).toBe('未检测到 Root 权限，无法启用后台翻转切屏')
   })
 })

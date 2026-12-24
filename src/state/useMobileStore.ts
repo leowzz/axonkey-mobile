@@ -36,20 +36,28 @@ import {
 import { DEFAULT_MOBILE_DECK } from '../transport/defaultDeck'
 import {
   applyEffectiveThemeToDocument,
+  consumePendingNativeRearFlipEventId,
   DEFAULT_LOCAL_FEEL,
   discoverNativeLanHosts,
+  hasNativeRearDisplay,
+  hasNativeRootAccess,
+  isTailscaleOrCgnatAddr,
   loadCachedDeckSnapshot,
   loadLocalFeelPreferences,
   loadSavedHosts,
+  orderHostAddrsLanFirst,
   parseDiscoveredLanHosts,
+  queryIsOnRearDisplay,
   querySystemDarkMode,
   removeHostProfile,
   resolveEffectiveTheme,
+  sameLanSubnet24,
   saveCachedDeckSnapshot,
   saveHostProfile,
   saveLocalFeelPreferences,
   setHapticsEnabled,
   setKeepScreenOn,
+  setNativeFlipToRearEnabled,
   setNativeGyroClutch,
   setNativeGyroConfig,
   setNativeScreenOrientationMode,
@@ -162,6 +170,9 @@ interface MobileStoreState {
   pointerHelpOpen: boolean
   aboutSheetOpen: boolean
   embeddedAirMouseActive: boolean
+  hasRearDisplay: boolean
+  hasRootAccess: boolean
+  isRearDisplay: boolean
 
   layoutEditing: boolean
   selectedEditItem: SelectedEditItem
@@ -243,7 +254,10 @@ interface MobileStoreState {
 }
 
 const pendingTileReqMap = new Map<string, string>()
+const silentFlipReqIds = new Set<string>()
 const activeEmbeddedAirMouseZoneIds = new Set<string>()
+const MOBILE_FLIP_TILE_ID = 'mobile.flip'
+const REAR_FLIP_EVENT_TTL_MS = 6_000
 const heldVolKeyButtons = new Map<
   'up' | 'down',
   { button: PointerButtonName; pressId: string }
@@ -262,6 +276,10 @@ let appPausedRuntime = false
 let textInputFocusedRuntime = false
 let lastVolCaptureActive: boolean | null = null
 let lastVolCaptureMode: VolumeKeyMouseMode | null = null
+let lastHandledRearFlipEventId = 0
+let pendingRearFlipEvent: { eventId: number; expiresAtMs: number } | null = null
+let sameLanSwitchCandidate: { hostId: string; misses: number } | null = null
+let networkChangedPendingSwitch = false
 
 function computeShouldCaptureVolumeKeys(state: MobileStoreState): boolean {
   if (appPausedRuntime || textInputFocusedRuntime) return false
@@ -296,10 +314,12 @@ function releaseHeldVolumeKeyButtons(client: MobileSessionClient | null): void {
   }
 }
 
-function buildNativeTransportFactory() {
+function buildNativeTransportFactory(onAttemptAddr?: (addr: string) => void) {
   return (host: SavedHostProfile, attempt = 0) => {
-    const addrs = host.addrs.length > 0 ? host.addrs : ['127.0.0.1:49670']
+    const ordered = orderHostAddrsLanFirst(host.addrs)
+    const addrs = ordered.length > 0 ? ordered : ['127.0.0.1:49670']
     const addr = addrs[attempt % addrs.length]
+    onAttemptAddr?.(addr)
     return new NativeWssTransport(`wss://${addr}/ws`, host.hostId, host.caCertDerB64)
   }
 }
@@ -328,6 +348,52 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
       if (found?.label?.trim()) return found.label.trim()
     }
     return null
+  }
+
+  const syncRearFlipCapability = (state: MobileStoreState) => {
+    const enabled = Boolean(
+      state.hasRearDisplay && state.hasRootAccess && state.localFeel.flipToRearEnabled,
+    )
+    ensureClient().setRearFlipEnabled(enabled)
+  }
+
+  const tryDispatchPendingRearFlip = () => {
+    const pending = pendingRearFlipEvent
+    if (!pending) return
+    if (Date.now() > pending.expiresAtMs) {
+      pendingRearFlipEvent = null
+      return
+    }
+    const state = get()
+    if (!state.localFeel.flipToRearEnabled || !state.hasRearDisplay) {
+      pendingRearFlipEvent = null
+      return
+    }
+    const client = ensureClient()
+    if (!client.isInputReady()) return
+    pendingRearFlipEvent = null
+    const reqId = client.sendTileActivate(MOBILE_FLIP_TILE_ID, 'tap')
+    if (reqId) {
+      silentFlipReqIds.add(reqId)
+    }
+  }
+
+  const queueRearFlipTrigger = (eventId: number) => {
+    if (!Number.isFinite(eventId) || eventId <= 0 || eventId <= lastHandledRearFlipEventId) {
+      return
+    }
+    lastHandledRearFlipEventId = eventId
+    const cur = get()
+    if (!cur.hasRootAccess) {
+      set({ hasRootAccess: true })
+      syncRearFlipCapability(get())
+    }
+    if (!get().localFeel.flipToRearEnabled) return
+    pendingRearFlipEvent = {
+      eventId,
+      expiresAtMs: Date.now() + REAR_FLIP_EVENT_TTL_MS,
+    }
+    tryDispatchPendingRearFlip()
   }
 
   const ensureClient = (): MobileSessionClient => {
@@ -370,6 +436,7 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
             errorToast: null,
           })
           triggerHaptic('confirm')
+          tryDispatchPendingRearFlip()
         },
         onDeckUpdate: (snapshot, revision) => {
           saveCachedDeckSnapshot(snapshot)
@@ -388,12 +455,20 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
           set({ context, contextRevision: revision })
         },
         onCommandResult: (requestId, ok, code, message) => {
+          const isSilentFlip = silentFlipReqIds.delete(requestId)
           const tileId = pendingTileReqMap.get(requestId)
           const isUnbound =
             !ok &&
             (code === 'unbound_tile' ||
               code === 'unbound_hold' ||
               Boolean(message && message.includes('未绑定')))
+
+          if (isSilentFlip) {
+            if (!ok && !isUnbound && message) {
+              scheduleErrorToast(message)
+            }
+            return
+          }
 
           if (tileId) {
             pendingTileReqMap.delete(requestId)
@@ -495,6 +570,9 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
     pointerHelpOpen: false,
     aboutSheetOpen: false,
     embeddedAirMouseActive: false,
+    hasRearDisplay: hasNativeRearDisplay(),
+    hasRootAccess: hasNativeRootAccess(),
+    isRearDisplay: queryIsOnRearDisplay(),
 
     layoutEditing: false,
     selectedEditItem: null,
@@ -519,6 +597,7 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
       const resolvedTheme = resolveEffectiveTheme(feel.themeMode)
       applyEffectiveThemeToDocument(resolvedTheme)
       setNativeScreenOrientationMode(feel.screenOrientation)
+      setNativeFlipToRearEnabled(feel.flipToRearEnabled)
       lastVolCaptureActive = null
       lastVolCaptureMode = null
       set({
@@ -527,9 +606,17 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
         pointerTab: feel.preferredPointerTab,
         airMouseFeel: feel.airMouseFeel,
         effectiveTheme: resolvedTheme,
+        hasRearDisplay: hasNativeRearDisplay(),
+        hasRootAccess: hasNativeRootAccess(),
+        isRearDisplay: queryIsOnRearDisplay(),
         ...(cachedDeck && get().phase === 'disconnected' ? { deck: cachedDeck } : {}),
       })
       const client = ensureClient()
+      syncRearFlipCapability(get())
+      const initialPendingFlipId = consumePendingNativeRearFlipEventId()
+      if (initialPendingFlipId > 0) {
+        queueRearFlipTrigger(initialPendingFlipId)
+      }
 
       if (typeof window !== 'undefined') {
         window.__axonkeyNativeOnVolumeKey = (key, keyPhase) => {
@@ -634,6 +721,58 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
           refreshSystemTheme(Boolean(isDark))
         }
 
+        window.__axonkeyNativeOnDisplayModeChanged = (isRear) => {
+          const nextRear = Boolean(isRear)
+          set((prev) => ({
+            hasRearDisplay: prev.hasRearDisplay || nextRear || hasNativeRearDisplay(),
+            isRearDisplay: nextRear,
+            ...(nextRear
+              ? {
+                  layoutEditing: false,
+                  selectedEditItem: null,
+                  editingTileTarget: null,
+                  pairingOpen: false,
+                  feelSheetOpen: false,
+                  pointerSettingsOpen: false,
+                  pointerHelpOpen: false,
+                  pageManagerOpen: false,
+                  aboutSheetOpen: false,
+                }
+              : {}),
+          }))
+          syncRearFlipCapability(get())
+          if (!nextRear) {
+            pendingRearFlipEvent = null
+          }
+          if (nextRear) {
+            const cur = get()
+            if (cur.savedHosts.length > 0 && cur.phase !== 'active') {
+              discoverNativeLanHosts(600)
+            }
+          }
+        }
+
+        window.__axonkeyNativeOnError = (message) => {
+          if (typeof message === 'string' && message.trim()) {
+            scheduleErrorToast(message)
+          }
+        }
+
+        window.__axonkeyNativeOnRootAccessChanged = (hasRoot) => {
+          const nextRoot = Boolean(hasRoot)
+          if (get().hasRootAccess !== nextRoot) {
+            set({ hasRootAccess: nextRoot })
+          }
+          if (!nextRoot) {
+            pendingRearFlipEvent = null
+          }
+          syncRearFlipCapability(get())
+        }
+
+        window.__axonkeyNativeOnRearFlipTriggered = (eventId) => {
+          queueRearFlipTrigger(Number(eventId))
+        }
+
         const handlePause = () => {
           appPausedRuntime = true
           releaseHeldVolumeKeyButtons(singletonClient)
@@ -650,8 +789,16 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
           refreshSystemTheme()
           client.handleVisibilityVisible()
           syncVolumeKeyCaptureWithStore(get())
+          const pendingFlipId = consumePendingNativeRearFlipEventId()
+          if (pendingFlipId > 0) {
+            queueRearFlipTrigger(pendingFlipId)
+          }
           const s = get()
-          if (s.savedHosts.length > 0 && s.phase !== 'active') {
+          const activeOnTailscale =
+            s.phase === 'active' &&
+            s.connectingHostAddr != null &&
+            isTailscaleOrCgnatAddr(s.connectingHostAddr)
+          if (s.savedHosts.length > 0 && (s.phase !== 'active' || activeOnTailscale)) {
             discoverNativeLanHosts(600)
           }
         }
@@ -702,6 +849,15 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
           const discovered = parseDiscoveredLanHosts(rawJson)
           get().applyDiscoveredHosts(discovered)
         }
+
+        window.__axonkeyNativeOnNetworkChanged = () => {
+          if (appPausedRuntime) return
+          networkChangedPendingSwitch = true
+          sameLanSwitchCandidate = null
+          if (get().savedHosts.length > 0) {
+            discoverNativeLanHosts(650)
+          }
+        }
       }
 
       if (get().phase !== 'disconnected') {
@@ -715,9 +871,13 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
     },
 
     connectSavedHost: (host) => {
+      sameLanSwitchCandidate = null
+      networkChangedPendingSwitch = false
       const client = ensureClient()
+      const orderedAddrs = orderHostAddrsLanFirst(host.addrs)
       const refreshed: SavedHostProfile = {
         ...host,
+        addrs: orderedAddrs.length > 0 ? orderedAddrs : host.addrs,
         lastConnectedAt: Date.now(),
       }
       const nextSaved = saveHostProfile(refreshed)
@@ -728,27 +888,45 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
         connectingHostAddr: refreshed.addrs[0] ?? null,
         errorToast: null,
       })
-      client.connectToHost(refreshed, buildNativeTransportFactory())
+      client.connectToHost(
+        refreshed,
+        buildNativeTransportFactory((addr) => {
+          if (get().hostId === refreshed.hostId && get().connectingHostAddr !== addr) {
+            set({ connectingHostAddr: addr })
+          }
+        }),
+      )
     },
 
     pairFromOffer: (offer) => {
+      sameLanSwitchCandidate = null
+      networkChangedPendingSwitch = false
       const client = ensureClient()
+      const orderedAddrs = orderHostAddrsLanFirst(offer.addrs)
+      const normalizedOffer: PairingOfferQr = {
+        ...offer,
+        addrs: orderedAddrs.length > 0 ? orderedAddrs : offer.addrs,
+      }
       set({
-        hostId: offer.hostId,
-        hostName: offer.hostName,
-        connectingHostAddr: offer.addrs[0] ?? null,
+        hostId: normalizedOffer.hostId,
+        hostName: normalizedOffer.hostName,
+        connectingHostAddr: normalizedOffer.addrs[0] ?? null,
         errorToast: null,
       })
-      const url = `wss://${offer.addrs[0]}/ws`
+      const url = `wss://${normalizedOffer.addrs[0]}/ws`
       client.connectWithPairing(
-        offer,
-        new NativeWssTransport(url, offer.hostId, offer.caCertDerB64),
-        buildNativeTransportFactory(),
+        normalizedOffer,
+        new NativeWssTransport(url, normalizedOffer.hostId, normalizedOffer.caCertDerB64),
+        buildNativeTransportFactory((addr) => {
+          if (get().hostId === normalizedOffer.hostId && get().connectingHostAddr !== addr) {
+            set({ connectingHostAddr: addr })
+          }
+        }),
       )
     },
 
     discoverAndReconnect: (timeoutMs = 600) => {
-      const { savedHosts, phase } = get()
+      const { savedHosts, phase, hostId } = get()
       if (discoveryResetTimer) clearTimeout(discoveryResetTimer)
       const startedNative = discoverNativeLanHosts(timeoutMs)
       if (startedNative) {
@@ -759,7 +937,8 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
         }, timeoutMs + 200)
       }
       if (savedHosts.length > 0 && phase !== 'active') {
-        get().connectSavedHost(savedHosts[0])
+        const preferred = savedHosts.find((h) => h.hostId === hostId) ?? savedHosts[0]
+        get().connectSavedHost(preferred)
       }
     },
 
@@ -776,24 +955,76 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
 
       const discoveredMap = new Map(discovered.map((d) => [d.hostId, d]))
       let latestSaved = prevSaved
-      let target: SavedHostProfile | null = null
+      const onlineSaved: SavedHostProfile[] = []
 
       for (const saved of prevSaved) {
         const announce = discoveredMap.get(saved.hostId)
         if (!announce || announce.addrs.length === 0) continue
         const res = updateSavedHostAddrs(saved.hostId, announce.addrs, announce.hostName)
         latestSaved = res.hosts
-        if (saved.hostId === get().hostId) target = res.updated
+        if (res.updated) onlineSaved.push(res.updated)
       }
 
       if (latestSaved !== prevSaved) {
         set({ savedHosts: latestSaved })
       }
 
-      const { phase, connectingHostAddr } = get()
-      if (!target || !connectingHostAddr || appPausedRuntime || phase === 'active') return
-      // An unchanged discovery result must not restart the reconnect backoff.
-      if (target.addrs[0] !== connectingHostAddr) get().connectSavedHost(target)
+      if (appPausedRuntime || onlineSaved.length === 0) return
+
+      const { phase, hostId, connectingHostAddr, voiceSessionState } = get()
+      const currentOnline = onlineSaved.find((h) => h.hostId === hostId) ?? null
+
+      if (phase === 'active') {
+        // If connected remotely via Tailscale/CGNAT while a different paired host is reachable
+        // directly on the current LAN, prefer the local LAN host once voice is idle.
+        if (
+          !currentOnline &&
+          connectingHostAddr &&
+          isTailscaleOrCgnatAddr(connectingHostAddr) &&
+          voiceSessionState === 'idle'
+        ) {
+          const lanCandidate = onlineSaved.find(
+            (h) => h.addrs.length > 0 && !isTailscaleOrCgnatAddr(h.addrs[0]),
+          )
+          if (lanCandidate) {
+            get().connectSavedHost(lanCandidate)
+          }
+        }
+        return
+      }
+
+      // Respect explicit user disconnect (which clears connectingHostAddr).
+      if (!connectingHostAddr) return
+
+      if (currentOnline) {
+        sameLanSwitchCandidate = null
+        networkChangedPendingSwitch = false
+        // An unchanged discovery result must not restart the reconnect backoff.
+        if (currentOnline.addrs[0] !== connectingHostAddr) {
+          get().connectSavedHost(currentOnline)
+        }
+        return
+      }
+
+      // Current target host did not respond on this LAN scan.
+      // Switch immediately when moving across subnets, after a network change, or from Tailscale.
+      // When both hosts share the same /24 LAN, require two consecutive absent scans to avoid
+      // jumping to a neighboring PC on a single dropped UDP packet or brief host restart.
+      const candidate = onlineSaved[0]
+      const candidateAddr = candidate.addrs[0] ?? ''
+      const sameSubnet = sameLanSubnet24(connectingHostAddr, candidateAddr)
+      if (networkChangedPendingSwitch || !sameSubnet) {
+        get().connectSavedHost(candidate)
+        return
+      }
+      const nextMisses =
+        sameLanSwitchCandidate && sameLanSwitchCandidate.hostId === candidate.hostId
+          ? sameLanSwitchCandidate.misses + 1
+          : 1
+      sameLanSwitchCandidate = { hostId: candidate.hostId, misses: nextMisses }
+      if (nextMisses >= 2) {
+        get().connectSavedHost(candidate)
+      }
     },
 
     forgetHost: (hostId) => {
@@ -805,6 +1036,8 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
     },
 
     disconnect: () => {
+      sameLanSwitchCandidate = null
+      networkChangedPendingSwitch = false
       setVoiceRecordingActive(false)
       setNativeGyroClutch(false)
       setNativeGyroConfig('off', get().localFeel.gyroSensitivity)
@@ -1020,6 +1253,9 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
       if (patch.screenOrientation !== undefined) {
         setNativeScreenOrientationMode(merged.screenOrientation)
       }
+      if (patch.flipToRearEnabled !== undefined) {
+        setNativeFlipToRearEnabled(merged.flipToRearEnabled)
+      }
       if (patch.voiceTriggerMode === 'hold' && get().voiceSessionState === 'locked') {
         get().finishVoiceCapture(false)
       }
@@ -1031,6 +1267,12 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
         ...(patch.preferredPointerTab ? { pointerTab: patch.preferredPointerTab } : {}),
         ...(patch.airMouseFeel ? { airMouseFeel: patch.airMouseFeel } : {}),
       })
+      if (patch.flipToRearEnabled !== undefined) {
+        syncRearFlipCapability(get())
+        if (!merged.flipToRearEnabled) {
+          pendingRearFlipEvent = null
+        }
+      }
     },
 
     clearGyroGuard: () => {

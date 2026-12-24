@@ -4,11 +4,16 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.pm.PackageManager
+import android.media.AudioDeviceInfo
 import android.media.AudioFormat
+import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.MediaRecorder
+import android.media.MicrophoneDirection
+import android.os.Build
 import android.os.Process
 import android.os.SystemClock
+import android.util.Log
 import androidx.core.content.ContextCompat
 import okio.ByteString.Companion.toByteString
 import java.util.concurrent.atomic.AtomicBoolean
@@ -32,7 +37,8 @@ class VoiceCaptureController(
     private val arbiter: OutboundArbiter,
     private val onRequestRecordPermission: () -> Unit,
     private val onVoiceLevel: (Double) -> Unit,
-    private val onVoiceAborted: (String) -> Unit = {}
+    private val onVoiceAborted: (String) -> Unit = {},
+    private val preferRearMicProvider: () -> Boolean = { false }
 ) {
     companion object {
         private const val SAMPLE_RATE_HZ = 16_000
@@ -45,6 +51,8 @@ class VoiceCaptureController(
 
         // ~25Hz UI waveform callback interval (40ms)
         private const val LEVEL_EMIT_INTERVAL_MS = 40L
+
+        private const val TAG = "AxonkeyVoice"
     }
 
     private enum class StreamPhase {
@@ -56,7 +64,8 @@ class VoiceCaptureController(
     private inner class ActiveVoiceSession(
         val streamId: Long,
         val boundAuth: SessionAuthSnapshot,
-        val recorder: AudioRecord
+        val recorder: AudioRecord,
+        val useRearMic: Boolean,
     ) {
         @Volatile
         var phase: StreamPhase = StreamPhase.RUNNING
@@ -101,25 +110,11 @@ class VoiceCaptureController(
             return 0.0
         }
 
-        val recorder = try {
-            AudioRecord(
-                MediaRecorder.AudioSource.VOICE_RECOGNITION,
-                SAMPLE_RATE_HZ,
-                CHANNEL_CONFIG,
-                AUDIO_ENCODING,
-                maxOf(minBuf, FRAME_BYTES * 8)
-            )
-        } catch (_: Exception) {
-            return 0.0
-        }
-
-        if (recorder.state != AudioRecord.STATE_INITIALIZED) {
-            try {
-                recorder.release()
-            } catch (_: Exception) {
-            }
-            return 0.0
-        }
+        val useRearMic = preferRearMicProvider()
+        val recorder = buildAudioRecord(
+            bufferSizeBytes = maxOf(minBuf, FRAME_BYTES * 8),
+            preferRearMic = useRearMic,
+        ) ?: return 0.0
 
         val streamId = nextStreamId.getAndIncrement()
         val reqId = requestId.ifBlank { "voice-begin-$streamId" }
@@ -137,7 +132,8 @@ class VoiceCaptureController(
             val session = ActiveVoiceSession(
                 streamId = streamId,
                 boundAuth = boundAuth,
-                recorder = recorder
+                recorder = recorder,
+                useRearMic = useRearMic,
             )
             val thread = Thread(
                 { runVoiceCaptureLoop(session) },
@@ -198,21 +194,11 @@ class VoiceCaptureController(
         if (minBuf <= 0) return false
         val legacyFrameBytes = 640 // 20ms @ 16kHz mono s16le
 
-        val recorder = try {
-            AudioRecord(
-                MediaRecorder.AudioSource.VOICE_RECOGNITION,
-                SAMPLE_RATE_HZ,
-                CHANNEL_CONFIG,
-                AUDIO_ENCODING,
-                maxOf(minBuf, legacyFrameBytes * 4)
-            )
-        } catch (_: Exception) {
-            return false
-        }
-        if (recorder.state != AudioRecord.STATE_INITIALIZED) {
-            recorder.release()
-            return false
-        }
+        val useRearMic = preferRearMicProvider()
+        val recorder = buildAudioRecord(
+            bufferSizeBytes = maxOf(minBuf, legacyFrameBytes * 4),
+            preferRearMic = useRearMic,
+        ) ?: return false
 
         legacyCapturing.set(true)
         legacyThread = Thread({
@@ -290,6 +276,7 @@ class VoiceCaptureController(
 
         try {
             session.recorder.startRecording()
+            logRoutedDevice(session.recorder, session.useRearMic)
 
             while (session.phase == StreamPhase.RUNNING && !Thread.currentThread().isInterrupted) {
                 val readBytes = session.recorder.read(pcmBuf, 0, FRAME_BYTES)
@@ -436,6 +423,94 @@ class VoiceCaptureController(
         // Map [-48 dBFS .. -8 dBFS] onto [0.0 .. 1.0] with gentle perceptual curve
         val linear = ((db + 48.0) / 40.0).coerceIn(0.0, 1.0)
         return linear.pow(0.75)
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun buildAudioRecord(bufferSizeBytes: Int, preferRearMic: Boolean): AudioRecord? {
+        // When the phone is flipped to the rear display (e.g. Xiaomi 17 Pro), CAMCORDER +
+        // explicit AUDIO_DEVICE_IN_BACK_MIC (@:back) routes to the rear camera-side microphone
+        // facing upward toward the user instead of the bottom-facing通話 mic against the desk.
+        val sourceCandidates = if (preferRearMic) {
+            intArrayOf(
+                MediaRecorder.AudioSource.CAMCORDER,
+                MediaRecorder.AudioSource.VOICE_RECOGNITION,
+            )
+        } else {
+            intArrayOf(MediaRecorder.AudioSource.VOICE_RECOGNITION)
+        }
+
+        val backMic = if (preferRearMic) findRearBuiltInMic() else null
+
+        for (source in sourceCandidates) {
+            val candidate = try {
+                AudioRecord(
+                    source,
+                    SAMPLE_RATE_HZ,
+                    CHANNEL_CONFIG,
+                    AUDIO_ENCODING,
+                    bufferSizeBytes,
+                )
+            } catch (_: Exception) {
+                null
+            } ?: continue
+
+            if (candidate.state != AudioRecord.STATE_INITIALIZED) {
+                runCatching { candidate.release() }
+                continue
+            }
+
+            if (preferRearMic) {
+                if (backMic != null) {
+                    val routed = runCatching { candidate.setPreferredDevice(backMic) }.getOrDefault(false)
+                    val addr = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) backMic.address else ""
+                    Log.i(TAG, "Rear mic preferredDevice id=${backMic.id} addr=$addr ok=$routed")
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    // MIC_DIRECTION_AWAY_FROM_USER points out the back/camera side of the phone.
+                    runCatching {
+                        candidate.setPreferredMicrophoneDirection(
+                            MicrophoneDirection.MIC_DIRECTION_AWAY_FROM_USER
+                        )
+                        candidate.setPreferredMicrophoneFieldDimension(0.35f)
+                    }
+                }
+            }
+            return candidate
+        }
+        return null
+    }
+
+    private fun findRearBuiltInMic(): AudioDeviceInfo? {
+        val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return null
+        val inputs = runCatching { am.getDevices(AudioManager.GET_DEVICES_INPUTS) }.getOrNull()
+            ?: return null
+        // Match Xiaomi / AOSP back mic port ("@:back") first.
+        inputs.firstOrNull { dev ->
+            dev.type == AudioDeviceInfo.TYPE_BUILTIN_MIC &&
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
+                dev.address.equals("back", ignoreCase = true)
+        }?.let { return it }
+
+        // Fallback: any built-in mic whose address or product name mentions back/rear.
+        return inputs.firstOrNull { dev ->
+            dev.type == AudioDeviceInfo.TYPE_BUILTIN_MIC && (
+                (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
+                    (dev.address.contains("back", ignoreCase = true) ||
+                        dev.address.contains("rear", ignoreCase = true))) ||
+                    dev.productName.toString().contains("back", ignoreCase = true)
+                )
+        }
+    }
+
+    private fun logRoutedDevice(recorder: AudioRecord, preferRearMic: Boolean) {
+        val routed = runCatching { recorder.routedDevice }.getOrNull()
+        if (routed != null) {
+            val addr = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) routed.address else ""
+            Log.i(
+                TAG,
+                "Voice recording active: preferRear=$preferRearMic routedId=${routed.id} type=${routed.type} addr='$addr' name='${routed.productName}'"
+            )
+        }
     }
 
     private fun hasRecordPermission(): Boolean {

@@ -314,17 +314,29 @@ function EmbeddedPointerPad({
     }
   }
 
+  const isFill = padHeight === 'fill'
   const padHeightCls =
     padHeight === 'compact'
       ? 'min-h-[112px]'
       : padHeight === 'tall'
         ? 'min-h-[212px]'
-        : 'min-h-[148px]'
+        : isFill
+          ? 'min-h-[180px]'
+          : 'min-h-[148px]'
 
   if (editMode) {
+    const heightLabel =
+      padHeight === 'compact'
+        ? '紧凑'
+        : padHeight === 'tall'
+          ? '加高'
+          : isFill
+            ? '填满'
+            : '标准'
     return (
       <button
         type="button"
+        data-testid="edit-pointer-pad-zone"
         onClick={(e) => {
           e.stopPropagation()
           triggerHaptic('tap')
@@ -332,6 +344,7 @@ function EmbeddedPointerPad({
         }}
         className={clsx(
           'chassis-well w-full min-h-[136px] rounded-[26px] border p-4 flex flex-col items-center justify-center gap-2 text-center transition-all',
+          isFill && 'flex-1',
           isSelectedZone &&
             (isLight ? 'ring-2 ring-[#1c1c1e]' : 'ring-2 ring-[#f2f2f7]'),
         )}
@@ -341,15 +354,20 @@ function EmbeddedPointerPad({
         ) : (
           <Compass className="w-5 h-5 ak-text-2" />
         )}
-        <span className="ak-text-1 text-xs font-medium">
-          {mode === 'trackpad' ? '触控板' : '飞鼠'}
-        </span>
+        <div className="inline-flex items-center gap-1.5">
+          <span className="ak-text-1 text-xs font-medium">
+            {mode === 'trackpad' ? '触控板' : '飞鼠'}
+          </span>
+          <span className="ak-pill ak-text-2 px-2 py-0.5 rounded-full text-[10px] border">
+            {heightLabel}
+          </span>
+        </div>
       </button>
     )
   }
 
   return (
-    <div className="flex flex-col gap-2 select-none">
+    <div className={clsx('flex flex-col gap-2 select-none', isFill && 'flex-1')}>
       {mode === 'trackpad' ? (
         <div
           role="region"
@@ -1328,6 +1346,8 @@ function GestureTriggerPad({
     selectedEditItem?.kind === 'zone' &&
     selectedEditItem.zoneId === zone.id
 
+  const isFill = padHeight === 'fill'
+
   if (editMode) {
     return (
       <div
@@ -1338,6 +1358,7 @@ function GestureTriggerPad({
         }}
         className={clsx(
           'chassis-well p-2.5 rounded-[24px] border transition-all',
+          isFill && 'flex-1 flex flex-col justify-center',
           isZoneSelected &&
             (isLight ? 'ring-2 ring-[#1c1c1e]' : 'ring-2 ring-[#f2f2f7]'),
         )}
@@ -1412,7 +1433,9 @@ function GestureTriggerPad({
       ? 'min-h-[158px]'
       : padHeight === 'tall'
         ? 'min-h-[242px]'
-        : 'min-h-[196px]'
+        : isFill
+          ? 'min-h-[196px] flex-1'
+          : 'min-h-[196px]'
 
   const resetTracking = () => {
     setTrackingState({
@@ -2295,9 +2318,15 @@ export function PageZoneRenderer({ page, compact = false }: PageZoneRendererProp
   }
 
   const hasClickpadRing = effectiveZones.some((z) => z.kind === 'dpad-3x3')
+  const hasFillZone = effectiveZones.some(
+    (z) =>
+      (z.kind === 'pointer-pad' || z.kind === 'gesture-pad') &&
+      z.padHeight === 'fill',
+  )
 
   return (
     <div
+      data-testid="page-zone-stack"
       onClick={(e) => {
         if (!editMode) return
         if (e.target === e.currentTarget) {
@@ -2306,7 +2335,11 @@ export function PageZoneRenderer({ page, compact = false }: PageZoneRendererProp
       }}
       className={clsx(
         'w-full flex flex-col gap-2.5 select-none',
-        hasClickpadRing ? 'min-h-full justify-between py-1.5 px-0.5' : 'pb-2',
+        hasClickpadRing
+          ? 'min-h-full justify-between py-1.5 px-0.5'
+          : hasFillZone
+            ? 'min-h-full'
+            : 'pb-2',
       )}
     >
       {effectiveZones.map((zone, zoneIdx) => {
@@ -2314,10 +2347,14 @@ export function PageZoneRenderer({ page, compact = false }: PageZoneRendererProp
           editMode &&
           selectedEditItem?.kind === 'zone' &&
           selectedEditItem.zoneId === zone.id
+        const isFillZone =
+          (zone.kind === 'pointer-pad' || zone.kind === 'gesture-pad') &&
+          zone.padHeight === 'fill'
 
         return (
           <section
             key={zone.id}
+            data-zone-kind={zone.kind}
             onClick={(e) => {
               if (!editMode) return
               if (e.target === e.currentTarget) {
@@ -2328,6 +2365,7 @@ export function PageZoneRenderer({ page, compact = false }: PageZoneRendererProp
             }}
             className={clsx(
               'flex flex-col',
+              isFillZone ? 'flex-1' : 'shrink-0',
               zone.kind === 'dpad-3x3' && 'my-auto',
               editMode &&
                 zone.kind === 'bento-grid' &&

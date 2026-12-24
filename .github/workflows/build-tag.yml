@@ -116,7 +116,7 @@ jobs:
           pnpm install --frozen-lockfile
           pnpm sync:android
 
-      - name: Assemble R8-shrunk signed Release APK
+      - name: Assemble R8-shrunk signed Release APKs (standard & xiaomiRear)
         working-directory: android
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -125,28 +125,56 @@ jobs:
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           chmod +x ./gradlew
-          ./gradlew :app:assembleRelease --no-daemon
+          ./gradlew :app:assembleStandardRelease :app:assembleXiaomiRearRelease --no-daemon
 
-      - name: Verify APK signature & generate SHA-256 checksum
+      - name: Verify edition isolation, APK signatures & SHA-256 checksums
         shell: bash
         run: |
-          RAW_APK="android/app/build/outputs/apk/release/app-release.apk"
-          test -f "$RAW_APK"
+          STD_RAW_APK="android/app/build/outputs/apk/standard/release/app-standard-release.apk"
+          XIAOMI_RAW_APK="android/app/build/outputs/apk/xiaomiRear/release/app-xiaomiRear-release.apk"
+          test -f "$STD_RAW_APK"
+          test -f "$XIAOMI_RAW_APK"
+
+          AAPT2=$(find "$ANDROID_HOME/build-tools" -name aapt2 | sort -V | tail -n 1)
+          if [[ -z "$AAPT2" ]]; then
+            echo "Could not locate aapt2 in ANDROID_HOME=$ANDROID_HOME" >&2
+            exit 1
+          fi
+          STD_XML=$("$AAPT2" dump xmltree --file AndroidManifest.xml "$STD_RAW_APK")
+          XIAOMI_XML=$("$AAPT2" dump xmltree --file AndroidManifest.xml "$XIAOMI_RAW_APK")
+
+          for forbidden in FOREGROUND_SERVICE FOREGROUND_SERVICE_SPECIAL_USE POST_NOTIFICATIONS RearFlipService com.xiaomi.subscreencenter; do
+            if grep -q "$forbidden" <<< "$STD_XML"; then
+              echo "::error::Standard release APK manifest unexpectedly contains '$forbidden'" >&2
+              exit 1
+            fi
+          done
+          for required in FOREGROUND_SERVICE FOREGROUND_SERVICE_SPECIAL_USE RearFlipService com.xiaomi.subscreencenter; do
+            if ! grep -q "$required" <<< "$XIAOMI_XML"; then
+              echo "::error::xiaomiRear release APK manifest is missing '$required'" >&2
+              exit 1
+            fi
+          done
 
           APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)
           if [[ -z "$APKSIGNER" ]]; then
             echo "Could not locate apksigner in ANDROID_HOME=$ANDROID_HOME" >&2
             exit 1
           fi
-          "$APKSIGNER" verify --verbose "$RAW_APK"
+          "$APKSIGNER" verify --verbose "$STD_RAW_APK"
+          "$APKSIGNER" verify --verbose "$XIAOMI_RAW_APK"
 
           mkdir -p dist-release
-          ASSET_NAME="Axonkey_Mobile_${APP_VERSION}_universal.apk"
-          cp "$RAW_APK" "dist-release/${ASSET_NAME}"
+          STD_ASSET="Axonkey_Mobile_${APP_VERSION}_universal.apk"
+          XIAOMI_ASSET="Axonkey_Mobile_${APP_VERSION}_xiaomi-rear.apk"
+          cp "$STD_RAW_APK" "dist-release/${STD_ASSET}"
+          cp "$XIAOMI_RAW_APK" "dist-release/${XIAOMI_ASSET}"
           (
             cd dist-release
-            sha256sum "${ASSET_NAME}" > "${ASSET_NAME}.sha256"
-            sha256sum --check "${ASSET_NAME}.sha256"
+            sha256sum "${STD_ASSET}" > "${STD_ASSET}.sha256"
+            sha256sum "${XIAOMI_ASSET}" > "${XIAOMI_ASSET}.sha256"
+            sha256sum --check "${STD_ASSET}.sha256"
+            sha256sum --check "${XIAOMI_ASSET}.sha256"
           )
 
       - name: Upload signed APK & checksum artifact
@@ -173,28 +201,35 @@ jobs:
           name: Axonkey-Mobile-v${{ needs.release-metadata.outputs.version }}-android
           path: release-assets
 
-      - name: Verify release assets & SHA-256 checksum
+      - name: Verify release assets & SHA-256 checksums
         id: checksum
         shell: bash
         env:
           APP_VERSION: ${{ needs.release-metadata.outputs.version }}
         run: |
-          ASSET_NAME="Axonkey_Mobile_${APP_VERSION}_universal.apk"
+          STD_ASSET="Axonkey_Mobile_${APP_VERSION}_universal.apk"
+          XIAOMI_ASSET="Axonkey_Mobile_${APP_VERSION}_xiaomi-rear.apk"
           (
             cd release-assets
             sed -i 's/\r$//' ./*.sha256
-            sha256sum --check "${ASSET_NAME}.sha256"
+            sha256sum --check "${STD_ASSET}.sha256"
+            sha256sum --check "${XIAOMI_ASSET}.sha256"
           )
-          SHA256_HEX=$(awk '{print $1}' "release-assets/${ASSET_NAME}.sha256")
-          echo "sha256=${SHA256_HEX}" >> "$GITHUB_OUTPUT"
-          echo "asset_name=${ASSET_NAME}" >> "$GITHUB_OUTPUT"
+          STD_SHA256=$(awk '{print $1}' "release-assets/${STD_ASSET}.sha256")
+          XIAOMI_SHA256=$(awk '{print $1}' "release-assets/${XIAOMI_ASSET}.sha256")
+          echo "std_sha256=${STD_SHA256}" >> "$GITHUB_OUTPUT"
+          echo "std_asset=${STD_ASSET}" >> "$GITHUB_OUTPUT"
+          echo "xiaomi_sha256=${XIAOMI_SHA256}" >> "$GITHUB_OUTPUT"
+          echo "xiaomi_asset=${XIAOMI_ASSET}" >> "$GITHUB_OUTPUT"
 
-      - name: Prepare release notes with SHA-256 verification digest
+      - name: Prepare release notes with SHA-256 verification digests
         shell: bash
         env:
           TAG_NAME: ${{ github.ref_name }}
-          SHA256_HEX: ${{ steps.checksum.outputs.sha256 }}
-          ASSET_NAME: ${{ steps.checksum.outputs.asset_name }}
+          STD_SHA256: ${{ steps.checksum.outputs.std_sha256 }}
+          STD_ASSET: ${{ steps.checksum.outputs.std_asset }}
+          XIAOMI_SHA256: ${{ steps.checksum.outputs.xiaomi_sha256 }}
+          XIAOMI_ASSET: ${{ steps.checksum.outputs.xiaomi_asset }}
           RELEASE_NOTES_FILE: ${{ runner.temp }}/release-notes.md
         run: |
           rm -f "$RELEASE_NOTES_FILE"
@@ -217,8 +252,8 @@ jobs:
             echo ""
             echo "---"
             echo "### 安装包校验信息"
-            echo "- 文件：\`${ASSET_NAME}\`"
-            echo "- SHA256: \`${SHA256_HEX}\`"
+            echo "- 常规通用版（推荐大多数 Android 设备）：\`${STD_ASSET}\` · SHA256: \`${STD_SHA256}\`"
+            echo "- 小米背屏专版（需 Root，适配小米 17 Pro 背屏翻转）：\`${XIAOMI_ASSET}\` · SHA256: \`${XIAOMI_SHA256}\`"
           } >> "$RELEASE_NOTES_FILE"
 
       - name: Create or update GitHub Release
@@ -227,6 +262,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG_NAME: ${{ github.ref_name }}
           PRERELEASE: ${{ needs.release-metadata.outputs.prerelease }}
+          STD_ASSET: ${{ steps.checksum.outputs.std_asset }}
+          XIAOMI_ASSET: ${{ steps.checksum.outputs.xiaomi_asset }}
           RELEASE_NOTES_FILE: ${{ runner.temp }}/release-notes.md
         run: |
           release_args=(--prerelease="$PRERELEASE")
@@ -246,7 +283,17 @@ jobs:
               --verify-tag
           fi
 
-          gh release upload "$TAG_NAME" release-assets/* \
+          # Upload universal APK in a separate sequential call first so GitHub assigns it
+          # a lower asset ID and legacy v0.2.3 clients always pick the standard build.
+          gh release upload "$TAG_NAME" \
+            "release-assets/${STD_ASSET}" \
+            "release-assets/${STD_ASSET}.sha256" \
+            --repo "$GITHUB_REPOSITORY" \
+            --clobber
+
+          gh release upload "$TAG_NAME" \
+            "release-assets/${XIAOMI_ASSET}" \
+            "release-assets/${XIAOMI_ASSET}.sha256" \
             --repo "$GITHUB_REPOSITORY" \
             --clobber
 

@@ -8,9 +8,13 @@ import android.content.pm.ActivityInfo
 import android.content.res.Configuration
 import android.graphics.Color
 import android.hardware.display.DisplayManager
+import android.net.ConnectivityManager
+import android.net.Network
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
@@ -62,7 +66,36 @@ class MainActivity : ComponentActivity() {
     private lateinit var lanDiscoveryClient: LanDiscoveryClient
     private lateinit var appUpdateInstaller: AppUpdateInstaller
     private lateinit var tactileSoundPlayer: TactileSoundPlayer
+    private lateinit var rearDisplayHost: RearDisplayHostAdapter
     private var displayManager: DisplayManager? = null
+    private var connectivityManager: ConnectivityManager? = null
+    private var networkCallbackRegistered = false
+    private val mainHandler = Handler(Looper.getMainLooper())
+    @Volatile
+    private var lastNetworkHandle: Long? = null
+    @Volatile
+    private var pendingNetworkChangedWhilePaused = false
+    private val notifyNetworkChangedRunnable = Runnable {
+        if (!isDestroyed) {
+            if (isActivityResumed) {
+                pendingNetworkChangedWhilePaused = false
+                emitJs("window.__axonkeyNativeOnNetworkChanged && window.__axonkeyNativeOnNetworkChanged();")
+            } else {
+                pendingNetworkChangedWhilePaused = true
+            }
+        }
+    }
+    private val networkCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) {
+            val handle = network.networkHandle
+            val prev = lastNetworkHandle
+            lastNetworkHandle = handle
+            if (prev != null && prev != handle) {
+                mainHandler.removeCallbacks(notifyNetworkChangedRunnable)
+                mainHandler.postDelayed(notifyNetworkChangedRunnable, 350L)
+            }
+        }
+    }
 
     private val volumeLock = Any()
     private val pinnedClientLock = Any()
@@ -78,6 +111,8 @@ class MainActivity : ComponentActivity() {
     private var volumeCaptureMode: String = "off"
     private var heldVolUp: Boolean = false
     private var heldVolDown: Boolean = false
+    private var preferredMainOrientationMode: String = "portrait"
+    private var preferredMainKeepScreenOn: Boolean = false
     @Volatile
     private var latestInsetsJs: String = ""
 
@@ -96,10 +131,16 @@ class MainActivity : ComponentActivity() {
             if (::gyroController.isInitialized) {
                 gyroController.setDisplayRotation(currentDisplayRotation())
             }
+            if (::rearDisplayHost.isInitialized) {
+                rearDisplayHost.onDisplayChanged()
+            }
         }
     }
 
     private val qrScanLauncher = registerForActivityResult(ScanContract()) { result ->
+        if (::rearDisplayHost.isInitialized) {
+            rearDisplayHost.onQrScannerOpenChanged(false)
+        }
         val raw = result.contents
         if (!raw.isNullOrBlank()) {
             val quoted = JSONObject.quote(raw)
@@ -144,6 +185,35 @@ class MainActivity : ComponentActivity() {
         displayManager = (getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager)?.also { dm ->
             dm.registerDisplayListener(displayListener, null)
         }
+        connectivityManager = (getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager)?.also { cm ->
+            runCatching {
+                cm.registerDefaultNetworkCallback(networkCallback)
+                networkCallbackRegistered = true
+            }
+        }
+
+        rearDisplayHost = createRearDisplayHostAdapter(
+            activity = this,
+            callbacks = object : RearDisplayHostCallbacks {
+                override fun emitJs(script: String) = this@MainActivity.emitJs(script)
+
+                override fun performHaptic(kind: String) = this@MainActivity.performHaptic(kind)
+
+                override fun isActivityResumed(): Boolean = synchronized(volumeLock) { isActivityResumed }
+
+                override fun applyOrientationSystemBars(config: Configuration) =
+                    this@MainActivity.applyOrientationSystemBars(config)
+
+                override fun resolvePreferredMainOrientation(): Int =
+                    resolveRequestedOrientation(preferredMainOrientationMode)
+
+                override fun getPreferredMainKeepScreenOn(): Boolean = preferredMainKeepScreenOn
+
+                override fun updateLatestInsetsJs(script: String) {
+                    latestInsetsJs = script
+                }
+            }
+        )
 
         voiceController = VoiceCaptureController(
             context = this,
@@ -156,13 +226,16 @@ class MainActivity : ComponentActivity() {
                 }
             },
             onVoiceLevel = { level ->
+                rearDisplayHost.onVoiceCapturingChanged(voiceController.isCapturing())
                 val formatted = String.format(Locale.US, "%.4f", level.coerceIn(0.0, 1.0))
                 emitJs("window.__axonkeyNativeOnVoiceLevel && window.__axonkeyNativeOnVoiceLevel($formatted);")
             },
             onVoiceAborted = { reason ->
+                rearDisplayHost.onVoiceCapturingChanged(false)
                 val quoted = JSONObject.quote(reason)
                 emitJs("window.__axonkeyNativeOnVoiceAborted && window.__axonkeyNativeOnVoiceAborted($quoted);")
-            }
+            },
+            preferRearMicProvider = { rearDisplayHost.shouldPreferRearMic() }
         )
 
         lanDiscoveryClient = LanDiscoveryClient(
@@ -217,7 +290,7 @@ class MainActivity : ComponentActivity() {
             .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(this))
             .build()
 
-        webView = WebView(this).apply {
+        webView = rearDisplayHost.createWebView(this).apply {
             importantForAccessibility = android.view.View.IMPORTANT_FOR_ACCESSIBILITY_YES
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
@@ -234,6 +307,9 @@ class MainActivity : ComponentActivity() {
                     val script = latestInsetsJs
                     if (script.isNotEmpty()) {
                         emitJs(script)
+                    }
+                    if (::rearDisplayHost.isInitialized) {
+                        rearDisplayHost.onPageFinished()
                     }
                 }
             }
@@ -254,6 +330,7 @@ class MainActivity : ComponentActivity() {
         }
 
         setContentView(webView)
+        rearDisplayHost.attachWebView(webView)
         ViewCompat.setOnApplyWindowInsetsListener(webView) { _, windowInsets ->
             dispatchSafeInsetsToWeb(windowInsets)
             windowInsets
@@ -261,11 +338,15 @@ class MainActivity : ComponentActivity() {
         onBackPressedDispatcher.addCallback(this, webBackCallback)
         applyWindowSystemBarTheme(resolveSystemNightMode(resources.configuration))
         applyOrientationSystemBars(resources.configuration)
+        rearDisplayHost.onCreateComplete()
         webView.loadUrl("https://appassets.androidplatform.net/assets/web/index.html")
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
+        if (::rearDisplayHost.isInitialized) {
+            rearDisplayHost.onConfigurationChanged(newConfig)
+        }
         applyOrientationSystemBars(newConfig)
         if (::webView.isInitialized) {
             ViewCompat.requestApplyInsets(webView)
@@ -280,6 +361,9 @@ class MainActivity : ComponentActivity() {
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         if (hasFocus) {
+            if (::rearDisplayHost.isInitialized) {
+                rearDisplayHost.onWindowFocusChanged(true)
+            }
             applyOrientationSystemBars(resources.configuration)
             if (::webView.isInitialized) {
                 ViewCompat.requestApplyInsets(webView)
@@ -401,20 +485,35 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun resolveRequestedOrientation(mode: String): Int {
+        return when (mode) {
+            "landscape" -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            "system" -> ActivityInfo.SCREEN_ORIENTATION_FULL_USER
+            else -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        }
+    }
+
     private fun applyOrientationSystemBars(config: Configuration = resources.configuration) {
+        if (::rearDisplayHost.isInitialized && rearDisplayHost.handleOrientationSystemBars(config)) {
+            return
+        }
         val isLandscape = config.orientation == Configuration.ORIENTATION_LANDSCAPE
         WindowCompat.getInsetsController(window, window.decorView).apply {
             systemBarsBehavior =
                 WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
             if (isLandscape) {
                 hide(WindowInsetsCompat.Type.statusBars())
+                show(WindowInsetsCompat.Type.navigationBars())
             } else {
-                show(WindowInsetsCompat.Type.statusBars())
+                show(WindowInsetsCompat.Type.systemBars())
             }
         }
     }
 
     private fun dispatchSafeInsetsToWeb(windowInsets: WindowInsetsCompat) {
+        if (::rearDisplayHost.isInitialized && rearDisplayHost.handleSafeInsets(windowInsets)) {
+            return
+        }
         val density = resources.displayMetrics.density.coerceAtLeast(1f)
         val mask = WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
         val vis = windowInsets.getInsets(mask)
@@ -450,14 +549,20 @@ class MainActivity : ComponentActivity() {
         super.onPause()
         arbiter.discardPendingPointerDelta()
         gyroController.onPause()
-        voiceController.onPause()
-        emitJs("window.__axonkeyNativeOnLifecycle && window.__axonkeyNativeOnLifecycle('paused');")
+        val transferring = ::rearDisplayHost.isInitialized && rearDisplayHost.onPause()
+        if (!transferring) {
+            voiceController.onPause()
+            emitJs("window.__axonkeyNativeOnLifecycle && window.__axonkeyNativeOnLifecycle('paused');")
+        }
     }
 
     override fun onResume() {
         super.onResume()
         synchronized(volumeLock) {
             isActivityResumed = true
+        }
+        if (::rearDisplayHost.isInitialized) {
+            rearDisplayHost.onResume()
         }
         applyOrientationSystemBars(resources.configuration)
         if (::webView.isInitialized) {
@@ -466,11 +571,25 @@ class MainActivity : ComponentActivity() {
         gyroController.setDisplayRotation(currentDisplayRotation())
         gyroController.onResume()
         emitJs("window.__axonkeyNativeOnLifecycle && window.__axonkeyNativeOnLifecycle('resumed');")
+        if (pendingNetworkChangedWhilePaused) {
+            pendingNetworkChangedWhilePaused = false
+            mainHandler.removeCallbacks(notifyNetworkChangedRunnable)
+            mainHandler.postDelayed(notifyNetworkChangedRunnable, 200L)
+        }
     }
 
     override fun onDestroy() {
+        mainHandler.removeCallbacks(notifyNetworkChangedRunnable)
+        if (networkCallbackRegistered) {
+            networkCallbackRegistered = false
+            runCatching { connectivityManager?.unregisterNetworkCallback(networkCallback) }
+        }
+        connectivityManager = null
         displayManager?.unregisterDisplayListener(displayListener)
         displayManager = null
+        if (::rearDisplayHost.isInitialized) {
+            rearDisplayHost.onDestroy()
+        }
         voiceController.onSocketClosedOrFailed()
         gyroController.destroy()
         lanDiscoveryClient.shutdown()
@@ -688,7 +807,13 @@ class MainActivity : ComponentActivity() {
         @JavascriptInterface
         fun setKeepScreenOn(enabled: Boolean) {
             runOnUiThread {
-                if (enabled) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                preferredMainKeepScreenOn = enabled
+                val effective = if (::rearDisplayHost.isInitialized) {
+                    rearDisplayHost.resolveKeepScreenOn(enabled)
+                } else {
+                    enabled
+                }
+                if (effective) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                 else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             }
         }
@@ -717,6 +842,9 @@ class MainActivity : ComponentActivity() {
         @JavascriptInterface
         fun openQrScanner() {
             runOnUiThread {
+                if (::rearDisplayHost.isInitialized) {
+                    rearDisplayHost.onQrScannerOpenChanged(true)
+                }
                 val options = ScanOptions().apply {
                     setDesiredBarcodeFormats(ScanOptions.QR_CODE)
                     setPrompt("扫描桌面端 Axonkey 配对二维码")
@@ -724,7 +852,11 @@ class MainActivity : ComponentActivity() {
                     setOrientationLocked(true)
                     setBarcodeImageEnabled(false)
                 }
-                qrScanLauncher.launch(options)
+                runCatching { qrScanLauncher.launch(options) }.onFailure {
+                    if (::rearDisplayHost.isInitialized) {
+                        rearDisplayHost.onQrScannerOpenChanged(false)
+                    }
+                }
             }
         }
 
@@ -905,10 +1037,12 @@ class MainActivity : ComponentActivity() {
             val normalized = mode.trim().lowercase(Locale.US)
             runOnUiThread {
                 if (isDestroyed) return@runOnUiThread
-                requestedOrientation = when (normalized) {
-                    "landscape" -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-                    "system" -> ActivityInfo.SCREEN_ORIENTATION_FULL_USER
-                    else -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                preferredMainOrientationMode = normalized
+                val mainOrientation = resolveRequestedOrientation(normalized)
+                requestedOrientation = if (::rearDisplayHost.isInitialized) {
+                    rearDisplayHost.resolveScreenOrientation(mainOrientation)
+                } else {
+                    mainOrientation
                 }
                 applyOrientationSystemBars(resources.configuration)
                 if (::webView.isInitialized) {
@@ -920,6 +1054,41 @@ class MainActivity : ComponentActivity() {
                     }
                 }
                 gyroController.setDisplayRotation(currentDisplayRotation())
+            }
+        }
+
+        @JavascriptInterface
+        fun hasRearDisplay(): Boolean =
+            ::rearDisplayHost.isInitialized && rearDisplayHost.hasRearDisplay()
+
+        @JavascriptInterface
+        fun hasRootAccess(): Boolean =
+            ::rearDisplayHost.isInitialized && rearDisplayHost.hasRootAccess()
+
+        @JavascriptInterface
+        fun consumePendingRearFlipEventId(): Long =
+            if (::rearDisplayHost.isInitialized) {
+                rearDisplayHost.consumePendingRearFlipEventId()
+            } else {
+                0L
+            }
+
+        @JavascriptInterface
+        fun isOnRearDisplay(): Boolean =
+            ::rearDisplayHost.isInitialized && rearDisplayHost.isOnRearDisplay()
+
+        @JavascriptInterface
+        fun moveToRearDisplay(): Boolean =
+            ::rearDisplayHost.isInitialized && rearDisplayHost.moveToRearDisplay()
+
+        @JavascriptInterface
+        fun moveToMainDisplay(): Boolean =
+            ::rearDisplayHost.isInitialized && rearDisplayHost.moveToMainDisplay()
+
+        @JavascriptInterface
+        fun setFlipToRearEnabled(enabled: Boolean) {
+            if (::rearDisplayHost.isInitialized) {
+                rearDisplayHost.setFlipToRearEnabled(enabled)
             }
         }
 
@@ -958,16 +1127,28 @@ class MainActivity : ComponentActivity() {
         fun installDownloadedApk(): Boolean = appUpdateInstaller.installPendingApk()
 
         @JavascriptInterface
-        fun startVoiceStream(requestId: String): Double = voiceController.startVoiceStream(requestId)
+        fun startVoiceStream(requestId: String): Double {
+            val streamId = voiceController.startVoiceStream(requestId)
+            if (::rearDisplayHost.isInitialized) {
+                rearDisplayHost.onVoiceCapturingChanged(streamId > 0.0 || voiceController.isCapturing())
+            }
+            return streamId
+        }
 
         @JavascriptInterface
         fun stopVoiceStream(streamId: Double, requestId: String) {
             voiceController.stopVoiceStream(streamId, requestId)
+            if (::rearDisplayHost.isInitialized) {
+                rearDisplayHost.onVoiceCapturingChanged(false)
+            }
         }
 
         @JavascriptInterface
         fun cancelVoiceStream(streamId: Double, reason: String) {
             voiceController.cancelVoiceStream(streamId, reason)
+            if (::rearDisplayHost.isInitialized) {
+                rearDisplayHost.onVoiceCapturingChanged(false)
+            }
         }
 
         @JavascriptInterface

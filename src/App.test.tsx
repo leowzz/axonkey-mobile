@@ -808,4 +808,67 @@ describe('Axonkey Mobile Production UX — Zero Demo Remnants, Same-LAN Guidance
     expect(screen.queryByTestId('bottom-voice-dock')).toBeNull()
     expect(screen.getAllByTestId('voice-trigger-btn')).toHaveLength(1)
   })
+
+  it('supports fill padHeight on pointer-pad in edit inspector and expands zone stack to full height', () => {
+    useMobileStore.setState({
+      workspaceMode: 'remote',
+      layoutEditing: false,
+      phase: 'active',
+      deck: {
+        ...DEFAULT_MOBILE_DECK,
+        activePageId: 'p-fill',
+        pages: [
+          {
+            id: 'p-fill',
+            name: '遥控器',
+            layout: 'remote',
+            columns: 4,
+            tiles: [],
+            zones: [
+              {
+                id: 'z-ptr',
+                kind: 'pointer-pad',
+                pointerMode: 'trackpad',
+                padHeight: 'standard',
+                showButtons: false,
+                tileIds: [],
+              },
+              {
+                id: 'z-voice',
+                kind: 'voice-dock',
+                padHeight: 'tall',
+                tileIds: [],
+              },
+            ],
+          },
+        ],
+      },
+    })
+
+    render(<App />)
+
+    // Before selecting fill, zone stack is natural height
+    expect(screen.getByTestId('page-zone-stack').className).not.toContain('min-h-full')
+
+    // Enter edit mode, select pointer-pad, pick `填满`, then exit edit mode
+    fireEvent.click(screen.getByLabelText('自定义布局'))
+    fireEvent.click(screen.getByTestId('edit-pointer-pad-zone'))
+    const inspector = screen.getByTestId('edit-inspector-dock')
+    fireEvent.click(within(inspector).getByText('填满'))
+
+    const ptrZone = useMobileStore
+      .getState()
+      .deck.pages[0].zones?.find((z) => z.id === 'z-ptr')
+    expect(ptrZone?.padHeight).toBe('fill')
+
+    fireEvent.click(screen.getByText('完成'))
+
+    // Live mode stretches the zone stack and pointer-pad section to fill remaining viewport height
+    const stack = screen.getByTestId('page-zone-stack')
+    expect(stack.className).toContain('min-h-full')
+    const ptrSection = stack.querySelector('[data-zone-kind="pointer-pad"]')
+    expect(ptrSection?.className).toContain('flex-1')
+    const voiceSection = stack.querySelector('[data-zone-kind="voice-dock"]')
+    expect(voiceSection?.className).toContain('shrink-0')
+  })
 })

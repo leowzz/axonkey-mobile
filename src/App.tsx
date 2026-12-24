@@ -24,6 +24,7 @@ import { PageZoneRenderer } from './components/PageZoneRenderer'
 import { PairingSheet } from './components/PairingSheet'
 import { PointerHelpSheet } from './components/PointerHelpSheet'
 import { PointerSettingsSheet } from './components/PointerSettingsSheet'
+import { RearVoiceDeck } from './components/RearVoiceDeck'
 import { TileStyleSheet } from './components/TileStyleSheet'
 import { TrackpadSurface } from './components/TrackpadSurface'
 import { VersionCompatSheet } from './components/VersionCompatSheet'
@@ -95,6 +96,7 @@ export function App() {
   const pageManagerOpen = useMobileStore((s) => s.pageManagerOpen)
   const aboutSheetOpen = useMobileStore((s) => s.aboutSheetOpen)
   const versionCompatNotice = useMobileStore((s) => s.versionCompatNotice)
+  const isRearDisplay = useMobileStore((s) => s.isRearDisplay)
 
   const setWorkspaceMode = useMobileStore((s) => s.setWorkspaceMode)
   const setActivePage = useMobileStore((s) => s.setActivePage)
@@ -140,6 +142,10 @@ export function App() {
       setAddComponentOpen(false)
     }
   }, [layoutEditing])
+
+  if (isRearDisplay) {
+    return <RearVoiceDeck />
+  }
 
   const isWideViewport = viewport.width > viewport.height
   const isSplitLandscape =
@@ -230,7 +236,7 @@ export function App() {
     return (
       <div
         className={clsx(
-          'pointer-events-none fixed z-[45] flex flex-col gap-1.5',
+          'pointer-events-none fixed z-[60] flex flex-col gap-1.5',
           isSplitLandscape && !layoutEditing
             ? 'left-[224px] right-3.5 top-[calc(max(var(--ak-inset-top,0px),env(safe-area-inset-top,0px))+10px)]'
             : 'left-3.5 right-3.5 top-[calc(max(var(--ak-inset-top,0px),env(safe-area-inset-top,0px))+48px)]',
@@ -597,40 +603,61 @@ export function App() {
         )}
 
         {zone.kind === 'pointer-pad' && (
-          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
-            <div className="ak-seg inline-flex p-0.5 rounded-[10px] border shrink-0">
-              {(
-                [
-                  { id: 'trackpad', label: '触控板' },
-                  { id: 'relative', label: '飞鼠' },
-                ] as const
-              ).map((opt) => {
-                const activeMode = (zone.pointerMode ?? 'trackpad') === opt.id
-                return (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    onClick={() => {
-                      triggerHaptic('tap')
-                      updateZone(editingCurrentPage.id, zone.id, { pointerMode: opt.id })
-                    }}
-                    className={clsx(
-                      'h-7 px-2.5 rounded-[8px] text-[11px] font-medium',
-                      activeMode ? 'ak-elevated-alt border' : 'ak-text-2',
-                    )}
-                  >
-                    {opt.label}
-                  </button>
-                )
-              })}
+          <div className="space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <div className="ak-seg inline-flex p-0.5 rounded-[10px] border shrink-0">
+                {(
+                  [
+                    { id: 'trackpad', label: '触控板' },
+                    { id: 'relative', label: '飞鼠' },
+                  ] as const
+                ).map((opt) => {
+                  const activeMode = (zone.pointerMode ?? 'trackpad') === opt.id
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => {
+                        triggerHaptic('tap')
+                        updateZone(editingCurrentPage.id, zone.id, { pointerMode: opt.id })
+                      }}
+                      className={clsx(
+                        'h-7 px-3 rounded-[8px] text-[11px] font-medium',
+                        activeMode ? 'ak-elevated-alt border' : 'ak-text-2',
+                      )}
+                    >
+                      {opt.label}
+                    </button>
+                  )
+                })}
+              </div>
+
+              <button
+                type="button"
+                role="switch"
+                aria-checked={zone.showButtons !== false}
+                onClick={() => {
+                  triggerHaptic('tap')
+                  updateZone(editingCurrentPage.id, zone.id, {
+                    showButtons: zone.showButtons === false,
+                  })
+                }}
+                className={clsx(
+                  'h-8 px-3 rounded-[10px] border text-[11px] font-medium shrink-0',
+                  zone.showButtons !== false ? 'ak-primary-solid' : 'ak-well ak-text-2',
+                )}
+              >
+                实体键
+              </button>
             </div>
 
-            <div className="ak-seg inline-flex p-0.5 rounded-[10px] border shrink-0">
+            <div className="grid grid-cols-4 gap-1.5">
               {(
                 [
                   { id: 'compact', label: '紧凑' },
                   { id: 'standard', label: '标准' },
                   { id: 'tall', label: '加高' },
+                  { id: 'fill', label: '填满' },
                 ] as const
               ).map((hOpt) => {
                 const activeH = (zone.padHeight ?? 'standard') === hOpt.id
@@ -643,8 +670,8 @@ export function App() {
                       updateZone(editingCurrentPage.id, zone.id, { padHeight: hOpt.id })
                     }}
                     className={clsx(
-                      'h-7 px-2 rounded-[8px] text-[11px] font-medium',
-                      activeH ? 'ak-elevated-alt border' : 'ak-text-2',
+                      'h-8 rounded-[10px] border text-xs font-medium transition-colors',
+                      activeH ? 'ak-primary-solid' : 'ak-well ak-text-2',
                     )}
                   >
                     {hOpt.label}
@@ -652,28 +679,41 @@ export function App() {
                 )
               })}
             </div>
-
-            <button
-              type="button"
-              role="switch"
-              aria-checked={zone.showButtons !== false}
-              onClick={() => {
-                triggerHaptic('tap')
-                updateZone(editingCurrentPage.id, zone.id, {
-                  showButtons: zone.showButtons === false,
-                })
-              }}
-              className={clsx(
-                'h-8 px-2.5 rounded-[10px] border text-[11px] font-medium shrink-0',
-                zone.showButtons !== false ? 'ak-primary-solid' : 'ak-well ak-text-2',
-              )}
-            >
-              实体键
-            </button>
           </div>
         )}
 
-        {(zone.kind === 'gesture-pad' || zone.kind === 'voice-dock') && (
+        {zone.kind === 'gesture-pad' && (
+          <div className="grid grid-cols-4 gap-1.5">
+            {(
+              [
+                { id: 'compact', label: '紧凑' },
+                { id: 'standard', label: '标准' },
+                { id: 'tall', label: '加高' },
+                { id: 'fill', label: '填满' },
+              ] as const
+            ).map((hOpt) => {
+              const activeH = (zone.padHeight ?? 'standard') === hOpt.id
+              return (
+                <button
+                  key={hOpt.id}
+                  type="button"
+                  onClick={() => {
+                    triggerHaptic('tap')
+                    updateZone(editingCurrentPage.id, zone.id, { padHeight: hOpt.id })
+                  }}
+                  className={clsx(
+                    'h-8 rounded-[10px] border text-xs font-medium transition-colors',
+                    activeH ? 'ak-primary-solid' : 'ak-well ak-text-2',
+                  )}
+                >
+                  {hOpt.label}
+                </button>
+              )
+            })}
+          </div>
+        )}
+
+        {zone.kind === 'voice-dock' && (
           <div className="grid grid-cols-3 gap-1.5">
             {(
               [

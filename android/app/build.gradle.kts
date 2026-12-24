@@ -1,18 +1,32 @@
 import java.util.Base64
+import java.util.Properties
 
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
 }
 
-val releaseKeystorePath = System.getenv("ANDROID_KEYSTORE_PATH")?.trim().orEmpty()
+// Local persistent signing fallback: ~/.config/axonkey-mobile/signing.properties
+// Environment variables always take precedence (used by CI).
+val localSigningProps = Properties().apply {
+    val propsFile = File(System.getProperty("user.home"), ".config/axonkey-mobile/signing.properties")
+    if (propsFile.isFile) {
+        propsFile.inputStream().use { load(it) }
+    }
+}
+
+val envKeystorePath = System.getenv("ANDROID_KEYSTORE_PATH")?.trim().orEmpty()
+val localKeystorePath = localSigningProps.getProperty("storeFile")?.trim().orEmpty()
 val releaseKeystoreB64 = System.getenv("ANDROID_KEYSTORE_BASE64")?.trim().orEmpty()
 val releaseKeystorePass = System.getenv("ANDROID_KEYSTORE_PASSWORD")?.trim().orEmpty()
+    .ifEmpty { localSigningProps.getProperty("storePassword")?.trim().orEmpty() }
 val releaseKeyAlias = System.getenv("ANDROID_KEY_ALIAS")?.trim().orEmpty()
+    .ifEmpty { localSigningProps.getProperty("keyAlias")?.trim().orEmpty() }
 val releaseKeyPass = System.getenv("ANDROID_KEY_PASSWORD")?.trim().orEmpty()
+    .ifEmpty { localSigningProps.getProperty("keyPassword")?.trim().orEmpty() }
 
 val resolvedKeystoreFile: File? = when {
-    releaseKeystorePath.isNotEmpty() && File(releaseKeystorePath).isFile -> File(releaseKeystorePath)
+    envKeystorePath.isNotEmpty() && File(envKeystorePath).isFile -> File(envKeystorePath)
     releaseKeystoreB64.isNotEmpty() -> {
         val decoded = Base64.getDecoder().decode(releaseKeystoreB64)
         val tmpFile = layout.buildDirectory.file("tmp/signing/release.jks").get().asFile
@@ -20,6 +34,7 @@ val resolvedKeystoreFile: File? = when {
         tmpFile.writeBytes(decoded)
         tmpFile
     }
+    localKeystorePath.isNotEmpty() && File(localKeystorePath).isFile -> File(localKeystorePath)
     else -> null
 }
 
@@ -37,8 +52,30 @@ android {
         applicationId = "com.axonkey.mobile"
         minSdk = 26
         targetSdk = 35
-        versionCode = 5
-        versionName = "0.2.3"
+        versionCode = 6
+        versionName = "0.2.4"
+    }
+
+    buildFeatures {
+        buildConfig = true
+    }
+
+    flavorDimensions += "edition"
+
+    productFlavors {
+        create("standard") {
+            dimension = "edition"
+            buildConfigField("String", "RELEASE_CHANNEL", "\"universal\"")
+            buildConfigField("String", "EDITION_LABEL", "\"\"")
+            buildConfigField("boolean", "REAR_DISPLAY_ENABLED", "false")
+        }
+        create("xiaomiRear") {
+            dimension = "edition"
+            buildConfigField("String", "RELEASE_CHANNEL", "\"xiaomi-rear\"")
+            buildConfigField("String", "EDITION_LABEL", "\"小米背屏专版 (Root)\"")
+            buildConfigField("boolean", "REAR_DISPLAY_ENABLED", "true")
+            proguardFile("proguard-rules-xiaomi-rear.pro")
+        }
     }
 
     androidResources {
@@ -57,6 +94,13 @@ android {
     }
 
     buildTypes {
+        debug {
+            val debugSuffix = (project.findProperty("debugAppIdSuffix") as? String)?.trim().orEmpty()
+            if (debugSuffix.isNotEmpty()) {
+                applicationIdSuffix = debugSuffix
+                versionNameSuffix = debugSuffix
+            }
+        }
         release {
             isMinifyEnabled = true
             isShrinkResources = true

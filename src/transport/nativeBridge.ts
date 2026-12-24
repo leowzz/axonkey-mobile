@@ -15,6 +15,8 @@ export interface AppVersionInfo {
   versionName: string
   versionCode: number
   packageName: string
+  releaseChannel?: string
+  editionLabel?: string
 }
 
 export type GithubReleaseCheckResult =
@@ -90,6 +92,7 @@ export interface LocalFeelPreferences {
   hapticsEnabled: boolean
   soundEnabled: boolean
   keepScreenOn: boolean
+  flipToRearEnabled: boolean
   voiceTriggerMode: VoiceTriggerMode
   preferredDockMode: 'voice' | 'text'
 }
@@ -140,11 +143,33 @@ export interface AxonkeyAndroidBridge {
   checkGithubRelease?(repoSlug: string): void
   downloadAndInstallApk?(url: string, expectedSha256: string, version: string): void
   installDownloadedApk?(): boolean
+
+  // Dual-display / Xiaomi 17 Pro rear screen integration
+  hasRearDisplay?(): boolean
+  hasRootAccess?(): boolean
+  consumePendingRearFlipEventId?(): number
+  isOnRearDisplay?(): boolean
+  moveToRearDisplay?(): boolean
+  moveToMainDisplay?(): boolean
+  setFlipToRearEnabled?(enabled: boolean): void
+}
+
+export interface RearPhysicalMetrics {
+  widthPx: number
+  heightPx: number
+  renderScale?: number
+  cutoutLeftPx: number
+  cutoutTopPx: number
+  cutoutRightPx: number
+  cutoutBottomPx: number
+  gestureBottomPx?: number
+  gestureRightPx?: number
 }
 
 declare global {
   interface Window {
     AxonkeyNative?: AxonkeyAndroidBridge
+    __axonkeyRearPhysicalMetrics?: RearPhysicalMetrics | null
     __axonkeyNativeOnOpen?: () => void
     __axonkeyNativeOnMessage?: (text: string) => void
     __axonkeyNativeOnClose?: (code: number, reason: string) => void
@@ -155,8 +180,12 @@ declare global {
     __axonkeyNativeOnVoiceAborted?: (reason: string) => void
     __axonkeyNativeOnGyroState?: (state: string) => void
     __axonkeyNativeOnHostsDiscovered?: (jsonArray: string) => void
+    __axonkeyNativeOnNetworkChanged?: () => void
     __axonkeyNativeOnBack?: () => void
     __axonkeyNativeOnSystemDarkChanged?: (isDark: boolean) => void
+    __axonkeyNativeOnDisplayModeChanged?: (isRear: boolean, displayId: number) => void
+    __axonkeyNativeOnRootAccessChanged?: (hasRoot: boolean) => void
+    __axonkeyNativeOnRearFlipTriggered?: (eventId: number) => void
     __axonkeyNativeOnVolumeKey?: (
       key: 'up' | 'down',
       phase: 'down' | 'up' | 'repeat',
@@ -199,6 +228,7 @@ export const DEFAULT_LOCAL_FEEL: LocalFeelPreferences = {
   hapticsEnabled: true,
   soundEnabled: false,
   keepScreenOn: true,
+  flipToRearEnabled: false,
   voiceTriggerMode: 'toggle',
   preferredDockMode: 'voice',
 }
@@ -224,12 +254,22 @@ interface LegacyStoredFeel extends Partial<LocalFeelPreferences> {
   preferredPointerSubMode?: 'trackpad' | 'relative' | 'absolute'
 }
 
+export function resolveDefaultFlipToRearEnabled(): boolean {
+  if (typeof window === 'undefined') return false
+  return getNativeAppVersionInfo().releaseChannel === 'xiaomi-rear' || hasNativeRearDisplay()
+}
+
 export function loadLocalFeelPreferences(): LocalFeelPreferences {
   const defaultName = getDefaultPhoneName()
-  if (typeof window === 'undefined') return { ...DEFAULT_LOCAL_FEEL, deviceName: defaultName }
+  const defaultFlipToRear = resolveDefaultFlipToRearEnabled()
+  if (typeof window === 'undefined') {
+    return { ...DEFAULT_LOCAL_FEEL, deviceName: defaultName, flipToRearEnabled: defaultFlipToRear }
+  }
   try {
     const raw = window.localStorage.getItem(LOCAL_FEEL_STORAGE_KEY)
-    if (!raw) return { ...DEFAULT_LOCAL_FEEL, deviceName: defaultName }
+    if (!raw) {
+      return { ...DEFAULT_LOCAL_FEEL, deviceName: defaultName, flipToRearEnabled: defaultFlipToRear }
+    }
     const parsed = JSON.parse(raw) as LegacyStoredFeel
     const rawName = typeof parsed.deviceName === 'string' ? parsed.deviceName.trim() : ''
 
@@ -297,6 +337,10 @@ export function loadLocalFeelPreferences(): LocalFeelPreferences {
         typeof parsed.keepScreenOn === 'boolean'
           ? parsed.keepScreenOn
           : DEFAULT_LOCAL_FEEL.keepScreenOn,
+      flipToRearEnabled:
+        typeof parsed.flipToRearEnabled === 'boolean'
+          ? parsed.flipToRearEnabled
+          : defaultFlipToRear,
       voiceTriggerMode:
         parsed.voiceTriggerMode === 'hold' ||
         parsed.voiceTriggerMode === 'toggle' ||
@@ -673,9 +717,11 @@ export function setNativeScreenOrientationMode(mode: ScreenOrientationMode): voi
 
 export function getNativeAppVersionInfo(): AppVersionInfo {
   const fallback: AppVersionInfo = {
-    versionName: '0.2.3',
-    versionCode: 5,
+    versionName: '0.2.4',
+    versionCode: 6,
     packageName: 'com.axonkey.mobile',
+    releaseChannel: 'universal',
+    editionLabel: '',
   }
   if (
     typeof window !== 'undefined' &&
@@ -698,6 +744,14 @@ export function getNativeAppVersionInfo(): AppVersionInfo {
           typeof parsed.packageName === 'string' && parsed.packageName.trim()
             ? parsed.packageName.trim()
             : fallback.packageName,
+        releaseChannel:
+          typeof parsed.releaseChannel === 'string' && parsed.releaseChannel.trim()
+            ? parsed.releaseChannel.trim()
+            : fallback.releaseChannel,
+        editionLabel:
+          typeof parsed.editionLabel === 'string'
+            ? parsed.editionLabel.trim()
+            : fallback.editionLabel,
       }
     } catch {
       return fallback
@@ -819,6 +873,69 @@ export function discoverNativeLanHosts(timeoutMs = 600): boolean {
   return false
 }
 
+function parseIpv4Octets(addr: string): [number, number, number, number] | null {
+  const host = addr.trim().split(':')[0] ?? ''
+  const parts = host.split('.')
+  if (parts.length !== 4) return null
+  const a = Number(parts[0])
+  const b = Number(parts[1])
+  const c = Number(parts[2])
+  const d = Number(parts[3])
+  if (
+    !Number.isInteger(a) ||
+    !Number.isInteger(b) ||
+    !Number.isInteger(c) ||
+    !Number.isInteger(d) ||
+    a < 0 ||
+    a > 255 ||
+    b < 0 ||
+    b > 255 ||
+    c < 0 ||
+    c > 255 ||
+    d < 0 ||
+    d > 255
+  ) {
+    return null
+  }
+  return [a, b, c, d]
+}
+
+export function isTailscaleOrCgnatAddr(addr: string): boolean {
+  const octets = parseIpv4Octets(addr)
+  if (!octets) return false
+  return octets[0] === 100 && octets[1] >= 64 && octets[1] <= 127
+}
+
+export function sameLanSubnet24(addrA: string, addrB: string): boolean {
+  const a = parseIpv4Octets(addrA)
+  const b = parseIpv4Octets(addrB)
+  if (!a || !b) return false
+  if (
+    (a[0] === 100 && a[1] >= 64 && a[1] <= 127) ||
+    (b[0] === 100 && b[1] >= 64 && b[1] <= 127)
+  ) {
+    return false
+  }
+  return a[0] === b[0] && a[1] === b[1] && a[2] === b[2]
+}
+
+export function orderHostAddrsLanFirst(addrs: string[]): string[] {
+  const lan: string[] = []
+  const cgnat: string[] = []
+  const seen = new Set<string>()
+  for (const raw of addrs) {
+    const cleaned = raw.trim()
+    if (!cleaned || seen.has(cleaned)) continue
+    seen.add(cleaned)
+    if (isTailscaleOrCgnatAddr(cleaned)) {
+      cgnat.push(cleaned)
+    } else {
+      lan.push(cleaned)
+    }
+  }
+  return [...lan, ...cgnat]
+}
+
 export function parseDiscoveredLanHosts(raw: string): DiscoveredLanHost[] {
   try {
     const parsed = JSON.parse(raw)
@@ -832,7 +949,9 @@ export function parseDiscoveredLanHosts(raw: string): DiscoveredLanHost[] {
         item.hostId.length > 0 &&
         Array.isArray(item.addrs)
       ) {
-        const addrs = item.addrs.filter((a: unknown): a is string => typeof a === 'string' && a.length > 0)
+        const addrs = orderHostAddrsLanFirst(
+          item.addrs.filter((a: unknown): a is string => typeof a === 'string' && a.length > 0),
+        )
         if (addrs.length > 0) {
           out.push({
             hostId: item.hostId,
@@ -886,8 +1005,12 @@ export function loadSavedHosts(): SavedHostProfile[] {
 }
 
 export function saveHostProfile(profile: SavedHostProfile): SavedHostProfile[] {
-  const existing = loadSavedHosts().filter((h) => h.hostId !== profile.hostId)
-  const next = [profile, ...existing].slice(0, 8)
+  const normalized: SavedHostProfile = {
+    ...profile,
+    addrs: orderHostAddrsLanFirst(profile.addrs),
+  }
+  const existing = loadSavedHosts().filter((h) => h.hostId !== normalized.hostId)
+  const next = [normalized, ...existing].slice(0, 8)
   const raw = JSON.stringify(next)
   if (typeof window !== 'undefined') {
     if (window.AxonkeyNative) {
@@ -905,12 +1028,13 @@ export function updateSavedHostAddrs(
   hostName?: string,
 ): { hosts: SavedHostProfile[]; updated: SavedHostProfile | null } {
   const existing = loadSavedHosts()
+  const ordered = orderHostAddrsLanFirst(addrs)
   let updated: SavedHostProfile | null = null
   const next = existing.map((h) => {
     if (h.hostId !== hostId) return h
     updated = {
       ...h,
-      addrs: addrs.length > 0 ? addrs : h.addrs,
+      addrs: ordered.length > 0 ? ordered : h.addrs,
       hostName: hostName && hostName.trim() ? hostName.trim() : h.hostName,
     }
     return updated
@@ -958,4 +1082,97 @@ export function parsePairingQr(raw: string): PairingOfferQr {
     throw new Error('无效的 Axonkey 配对二维码格式')
   }
   return parsed as PairingOfferQr
+}
+
+function isRearPreviewQueryEnabled(): boolean {
+  if (typeof window === 'undefined') return false
+  try {
+    return new URLSearchParams(window.location.search).get('rear') === '1'
+  } catch {
+    return false
+  }
+}
+
+export function hasNativeRearDisplay(): boolean {
+  if (typeof window === 'undefined') return false
+  if (typeof window.AxonkeyNative?.hasRearDisplay === 'function') {
+    try {
+      return Boolean(window.AxonkeyNative.hasRearDisplay())
+    } catch {
+      return false
+    }
+  }
+  return isRearPreviewQueryEnabled()
+}
+
+export function hasNativeRootAccess(): boolean {
+  if (typeof window === 'undefined') return false
+  if (typeof window.AxonkeyNative?.hasRootAccess === 'function') {
+    try {
+      return Boolean(window.AxonkeyNative.hasRootAccess())
+    } catch {
+      return false
+    }
+  }
+  return false
+}
+
+export function consumePendingNativeRearFlipEventId(): number {
+  if (typeof window === 'undefined') return 0
+  if (typeof window.AxonkeyNative?.consumePendingRearFlipEventId === 'function') {
+    try {
+      const id = Number(window.AxonkeyNative.consumePendingRearFlipEventId())
+      return Number.isFinite(id) && id > 0 ? id : 0
+    } catch {
+      return 0
+    }
+  }
+  return 0
+}
+
+export function queryIsOnRearDisplay(): boolean {
+  if (typeof window === 'undefined') return false
+  if (typeof window.AxonkeyNative?.isOnRearDisplay === 'function') {
+    try {
+      return Boolean(window.AxonkeyNative.isOnRearDisplay())
+    } catch {
+      return false
+    }
+  }
+  return isRearPreviewQueryEnabled()
+}
+
+export function requestMoveToRearDisplay(): boolean {
+  if (typeof window === 'undefined') return false
+  if (typeof window.AxonkeyNative?.moveToRearDisplay === 'function') {
+    try {
+      return Boolean(window.AxonkeyNative.moveToRearDisplay())
+    } catch {
+      return false
+    }
+  }
+  return false
+}
+
+export function requestMoveToMainDisplay(): boolean {
+  if (typeof window === 'undefined') return false
+  if (typeof window.AxonkeyNative?.moveToMainDisplay === 'function') {
+    try {
+      return Boolean(window.AxonkeyNative.moveToMainDisplay())
+    } catch {
+      return false
+    }
+  }
+  return false
+}
+
+export function setNativeFlipToRearEnabled(enabled: boolean): void {
+  if (typeof window === 'undefined') return
+  if (typeof window.AxonkeyNative?.setFlipToRearEnabled === 'function') {
+    try {
+      window.AxonkeyNative.setFlipToRearEnabled(enabled)
+    } catch {
+      // Ignore in unsupported environments
+    }
+  }
 }
