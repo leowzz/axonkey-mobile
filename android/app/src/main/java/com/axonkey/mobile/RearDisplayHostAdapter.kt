@@ -62,4 +62,6 @@ interface RearDisplayHostCallbacks {
     fun resolvePreferredMainOrientation(): Int
     fun getPreferredMainKeepScreenOn(): Boolean
     fun updateLatestInsetsJs(script: String)
+    fun requestApplyInsets()
+    fun clearRootBottomPadding()
 }

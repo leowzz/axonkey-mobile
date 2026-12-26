@@ -78,14 +78,14 @@ jobs:
           STD_XML=$("$AAPT2" dump xmltree --file AndroidManifest.xml "$STD_APK")
           XIAOMI_XML=$("$AAPT2" dump xmltree --file AndroidManifest.xml "$XIAOMI_APK")
 
-          for forbidden in FOREGROUND_SERVICE FOREGROUND_SERVICE_SPECIAL_USE POST_NOTIFICATIONS RearFlipService com.xiaomi.subscreencenter; do
+          for forbidden in FOREGROUND_SERVICE FOREGROUND_SERVICE_SPECIAL_USE POST_NOTIFICATIONS RearFlipService RearFlipTileService BIND_QUICK_SETTINGS_TILE com.xiaomi.subscreencenter; do
             if grep -q "$forbidden" <<< "$STD_XML"; then
               echo "::error::Standard release APK manifest unexpectedly contains '$forbidden'" >&2
               exit 1
             fi
           done
 
-          for required in FOREGROUND_SERVICE FOREGROUND_SERVICE_SPECIAL_USE RearFlipService com.xiaomi.subscreencenter; do
+          for required in FOREGROUND_SERVICE FOREGROUND_SERVICE_SPECIAL_USE RearFlipService RearFlipTileService com.xiaomi.subscreencenter; do
             if ! grep -q "$required" <<< "$XIAOMI_XML"; then
               echo "::error::xiaomiRear release APK manifest is missing '$required'" >&2
               exit 1

@@ -17,7 +17,6 @@ import android.view.MotionEvent
 import android.view.WindowManager
 import android.webkit.WebView
 import androidx.activity.ComponentActivity
-import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -285,7 +284,10 @@ internal class XiaomiRearDisplayHostAdapter(
                 "r.setProperty('--ak-inset-top','0px');" +
                 "r.setProperty('--ak-inset-right','0px');" +
                 "r.setProperty('--ak-inset-bottom','0px');" +
-                "r.setProperty('--ak-inset-left','0px');})();"
+                "r.setProperty('--ak-inset-left','0px');" +
+                "r.setProperty('--ak-ime-bottom','0px');" +
+                "window.__axonkeyNativeImeHeightCss=0;" +
+                "window.dispatchEvent(new Event('axonkey-ime-change'));})();"
         callbacks.updateLatestInsetsJs(script)
         callbacks.emitJs(script)
         return true
@@ -315,6 +317,7 @@ internal class XiaomiRearDisplayHostAdapter(
         }
         if (isRear) {
             mainHandler.removeCallbacks(revealWebViewAfterTransitionRunnable)
+            callbacks.clearRootBottomPadding()
             webView?.alpha = 1f
             activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
             activity.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -339,10 +342,8 @@ internal class XiaomiRearDisplayHostAdapter(
             if (!activity.isDestroyed) {
                 callbacks.applyOrientationSystemBars(activity.resources.configuration)
                 dispatchRearDisplayMetricsToWeb(isRear)
-                webView?.let { wv ->
-                    ViewCompat.requestApplyInsets(wv)
-                    wv.requestLayout()
-                }
+                callbacks.requestApplyInsets()
+                webView?.requestLayout()
             }
         }
     }

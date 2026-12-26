@@ -23,16 +23,26 @@ import java.util.concurrent.Executors
  * responses within timeoutMs, prioritizes the routable UDP sender IPv4, and delivers
  * a deduplicated JSON array string to JS.
  */
+data class DiscoveredLanHostInfo(
+    val v: Int,
+    val hostId: String,
+    val hostName: String,
+    val port: Int,
+    val addrs: List<String>,
+    val screenLocked: Boolean? = null,
+    val idleSecs: Long? = null,
+)
+
 class LanDiscoveryClient(
     context: Context,
     private val onHostsDiscovered: (String) -> Unit
 ) {
     companion object {
         const val DISCOVERY_PORT = 49671
-        private const val MIN_TIMEOUT_MS = 200
+        private const val MIN_TIMEOUT_MS = 100
         private const val MAX_TIMEOUT_MS = 5_000
-        private const val SOCKET_POLL_TIMEOUT_MS = 120
-        private const val SECOND_PULSE_DELAY_MS = 160L
+        private const val SOCKET_POLL_TIMEOUT_MS = 80
+        private const val SECOND_PULSE_DELAY_MS = 120L
     }
 
     private val appContext = context.applicationContext
@@ -45,22 +55,73 @@ class LanDiscoveryClient(
         val hostId: String,
         var hostName: String,
         var port: Int,
-        val addrs: LinkedHashSet<String>
-    )
+        val addrs: LinkedHashSet<String>,
+        var screenLocked: Boolean? = null,
+        var idleSecs: Long? = null,
+    ) {
+        fun toInfo(): DiscoveredLanHostInfo = DiscoveredLanHostInfo(
+            v = v,
+            hostId = hostId,
+            hostName = hostName,
+            port = port,
+            addrs = addrs.toList(),
+            screenLocked = screenLocked,
+            idleSecs = idleSecs,
+        )
+    }
 
     fun discover(timeoutMs: Int) {
         val clampedTimeout = timeoutMs.coerceIn(MIN_TIMEOUT_MS, MAX_TIMEOUT_MS)
         executor.execute {
-            val jsonResult = runDiscoveryBlocking(clampedTimeout)
-            onHostsDiscovered(jsonResult)
+            val hosts = probeBlocking(clampedTimeout)
+            onHostsDiscovered(serializeDiscoveredHosts(hosts))
         }
+    }
+
+    fun probeBlocking(
+        timeoutMs: Int,
+        stopWhen: ((DiscoveredLanHostInfo) -> Boolean)? = null
+    ): List<DiscoveredLanHostInfo> {
+        val clampedTimeout = timeoutMs.coerceIn(MIN_TIMEOUT_MS, MAX_TIMEOUT_MS)
+        return runDiscoveryBlocking(clampedTimeout, stopWhen)
     }
 
     fun shutdown() {
         executor.shutdownNow()
     }
 
-    private fun runDiscoveryBlocking(timeoutMs: Int): String {
+    private fun serializeDiscoveredHosts(hosts: List<DiscoveredLanHostInfo>): String {
+        val outArray = JSONArray()
+        for (entry in hosts) {
+            if (entry.addrs.isEmpty()) continue
+            val addrsJson = JSONArray()
+            for (addr in entry.addrs) {
+                addrsJson.put(addr)
+            }
+            outArray.put(
+                JSONObject().apply {
+                    put("type", "axonkey.announce")
+                    put("v", entry.v)
+                    put("hostId", entry.hostId)
+                    put("hostName", entry.hostName)
+                    put("port", entry.port)
+                    put("addrs", addrsJson)
+                    if (entry.screenLocked != null) {
+                        put("screenLocked", entry.screenLocked)
+                    }
+                    if (entry.idleSecs != null) {
+                        put("idleSecs", entry.idleSecs)
+                    }
+                }
+            )
+        }
+        return outArray.toString()
+    }
+
+    private fun runDiscoveryBlocking(
+        timeoutMs: Int,
+        stopWhen: ((DiscoveredLanHostInfo) -> Boolean)? = null
+    ): List<DiscoveredLanHostInfo> {
         val discovered = LinkedHashMap<String, DiscoveredHostEntry>()
         val wifiManager = appContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
         val multicastLock = try {
@@ -100,7 +161,7 @@ class LanDiscoveryClient(
                 val remainingMs = deadlineMs - nowMs
                 if (remainingMs <= 0L) break
 
-                if (!sentSecondPulse && timeoutMs >= 350 && nowMs - startMs >= SECOND_PULSE_DELAY_MS) {
+                if (!sentSecondPulse && timeoutMs >= 160 && nowMs - startMs >= SECOND_PULSE_DELAY_MS) {
                     sentSecondPulse = true
                     sendProbeToAll(socket, probeBytes, targets)
                 }
@@ -109,7 +170,10 @@ class LanDiscoveryClient(
                 val packet = DatagramPacket(recvBuf, recvBuf.size)
                 try {
                     socket.receive(packet)
-                    parseAnnouncePacket(packet, discovered)
+                    val updated = parseAnnouncePacket(packet, discovered)
+                    if (updated != null && stopWhen != null && stopWhen(updated.toInfo())) {
+                        break
+                    }
                 } catch (_: SocketTimeoutException) {
                     // Continue polling until deadlineMs
                 } catch (_: Exception) {
@@ -117,7 +181,7 @@ class LanDiscoveryClient(
                 }
             }
         } catch (_: Exception) {
-            // Return empty array on network error
+            // Return empty list on network error
         } finally {
             try {
                 socket?.close()
@@ -131,25 +195,9 @@ class LanDiscoveryClient(
             }
         }
 
-        val outArray = JSONArray()
-        for (entry in discovered.values) {
-            if (entry.addrs.isEmpty()) continue
-            val addrsJson = JSONArray()
-            for (addr in entry.addrs) {
-                addrsJson.put(addr)
-            }
-            outArray.put(
-                JSONObject().apply {
-                    put("type", "axonkey.announce")
-                    put("v", entry.v)
-                    put("hostId", entry.hostId)
-                    put("hostName", entry.hostName)
-                    put("port", entry.port)
-                    put("addrs", addrsJson)
-                }
-            )
-        }
-        return outArray.toString()
+        return discovered.values
+            .filter { it.addrs.isNotEmpty() }
+            .map { it.toInfo() }
     }
 
     private fun sendProbeToAll(
@@ -169,18 +217,18 @@ class LanDiscoveryClient(
     private fun parseAnnouncePacket(
         packet: DatagramPacket,
         discovered: LinkedHashMap<String, DiscoveredHostEntry>
-    ) {
-        if (packet.length <= 0) return
+    ): DiscoveredHostEntry? {
+        if (packet.length <= 0) return null
         val text = String(packet.data, packet.offset, packet.length, StandardCharsets.UTF_8)
         val obj = try {
             JSONObject(text)
         } catch (_: Exception) {
-            return
+            return null
         }
-        if (obj.optString("type") != "axonkey.announce") return
+        if (obj.optString("type") != "axonkey.announce") return null
 
         val hostId = obj.optString("hostId", "").trim()
-        if (hostId.isEmpty()) return
+        if (hostId.isEmpty()) return null
 
         val v = obj.optInt("v", 1)
         val hostName = obj.optString("hostName", "Axonkey Desktop").ifBlank { "Axonkey Desktop" }
@@ -197,6 +245,15 @@ class LanDiscoveryClient(
         }
         entry.hostName = hostName
         if (port > 0) entry.port = port
+        if (obj.has("screenLocked") && !obj.isNull("screenLocked")) {
+            entry.screenLocked = obj.optBoolean("screenLocked")
+        }
+        if (obj.has("idleSecs") && !obj.isNull("idleSecs")) {
+            val rawIdle = obj.optLong("idleSecs", -1L)
+            if (rawIdle >= 0L) {
+                entry.idleSecs = rawIdle
+            }
+        }
 
         // Prioritize the actual routable source IPv4 from which the UDP response arrived
         val senderAddr = packet.address
@@ -216,6 +273,7 @@ class LanDiscoveryClient(
                 }
             }
         }
+        return entry
     }
 
     private fun resolveBroadcastTargets(wifiManager: WifiManager?): Set<InetAddress> {

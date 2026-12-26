@@ -107,6 +107,7 @@ class RearDisplayController(
         flipEnabled = enabled
         RearFlipRuntime.flipMonitoringEnabled = enabled
         RearFlipRuntime.writePersistedFlipEnabled(activity.applicationContext, enabled)
+        RearFlipTileService.requestTileSync(activity.applicationContext)
         mainHandler.post {
             syncBackgroundService()
             if (enabled && hasRearDisplay() && !RearFlipRuntime.hasRootAccess) {

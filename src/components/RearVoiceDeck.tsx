@@ -86,7 +86,6 @@ export function RearVoiceDeck() {
   const phase = useMobileStore((s) => s.phase)
   const hostName = useMobileStore((s) => s.hostName)
   const discoveringLan = useMobileStore((s) => s.discoveringLan)
-  const savedHosts = useMobileStore((s) => s.savedHosts)
   const voiceLevel = useMobileStore((s) => s.voiceLevel)
   const voiceSessionState = useMobileStore((s) => s.voiceSessionState)
   const voiceTriggerMode = useMobileStore((s) => s.localFeel.voiceTriggerMode)
@@ -96,7 +95,6 @@ export function RearVoiceDeck() {
   const promoteVoiceToLocked = useMobileStore((s) => s.promoteVoiceToLocked)
   const finishVoiceCapture = useMobileStore((s) => s.finishVoiceCapture)
   const discoverAndReconnect = useMobileStore((s) => s.discoverAndReconnect)
-  const connectSavedHost = useMobileStore((s) => s.connectSavedHost)
   const clearError = useMobileStore((s) => s.clearError)
   const getClient = useMobileStore((s) => s.getClient)
 
@@ -200,9 +198,6 @@ export function RearVoiceDeck() {
 
   const triggerReconnect = () => {
     triggerHaptic('tap')
-    if (savedHosts.length > 0) {
-      connectSavedHost(savedHosts[0])
-    }
     discoverAndReconnect(1200)
   }
 

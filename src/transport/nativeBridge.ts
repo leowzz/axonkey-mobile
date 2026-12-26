@@ -170,6 +170,7 @@ declare global {
   interface Window {
     AxonkeyNative?: AxonkeyAndroidBridge
     __axonkeyRearPhysicalMetrics?: RearPhysicalMetrics | null
+    __axonkeyNativeImeHeightCss?: number
     __axonkeyNativeOnOpen?: () => void
     __axonkeyNativeOnMessage?: (text: string) => void
     __axonkeyNativeOnClose?: (code: number, reason: string) => void
@@ -958,6 +959,10 @@ export function parseDiscoveredLanHosts(raw: string): DiscoveredLanHost[] {
             hostName: typeof item.hostName === 'string' && item.hostName ? item.hostName : 'Axonkey PC',
             port: typeof item.port === 'number' ? item.port : 0,
             addrs,
+            ...(typeof item.screenLocked === 'boolean' ? { screenLocked: item.screenLocked } : {}),
+            ...(typeof item.idleSecs === 'number' && Number.isFinite(item.idleSecs) && item.idleSecs >= 0
+              ? { idleSecs: Math.floor(item.idleSecs) }
+              : {}),
           })
         }
       }
