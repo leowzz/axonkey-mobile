@@ -110,6 +110,15 @@ internal class XiaomiRearDisplayHostAdapter(
                 }
             }
         },
+        onFlipToRearEnabledChanged = { enabled ->
+            activity.runOnUiThread {
+                if (!activity.isDestroyed) {
+                    callbacks.emitJs(
+                        "window.__axonkeyNativeOnFlipToRearEnabledChanged && window.__axonkeyNativeOnFlipToRearEnabledChanged($enabled);"
+                    )
+                }
+            }
+        },
     )
 
     private val preparingMoveToMainCb: () -> Unit = {
@@ -184,9 +193,13 @@ internal class XiaomiRearDisplayHostAdapter(
     override fun onPageFinished() {
         val isRear = rearDisplayController.isOnRearDisplay()
         val displayId = rearDisplayController.currentDisplayId()
+        val flipEnabled = rearDisplayController.isFlipToRearEnabled()
         dispatchRearDisplayMetricsToWeb(isRear)
         callbacks.emitJs(
             "window.__axonkeyNativeOnDisplayModeChanged && window.__axonkeyNativeOnDisplayModeChanged($isRear, $displayId);"
+        )
+        callbacks.emitJs(
+            "window.__axonkeyNativeOnFlipToRearEnabledChanged && window.__axonkeyNativeOnFlipToRearEnabledChanged($flipEnabled);"
         )
     }
 
@@ -251,6 +264,8 @@ internal class XiaomiRearDisplayHostAdapter(
 
     override fun moveToMainDisplay(): Boolean =
         rearDisplayController.moveToMainDisplay(automatic = false)
+
+    override fun isFlipToRearEnabled(): Boolean = rearDisplayController.isFlipToRearEnabled()
 
     override fun setFlipToRearEnabled(enabled: Boolean) {
         rearDisplayController.setFlipToRearEnabled(enabled)

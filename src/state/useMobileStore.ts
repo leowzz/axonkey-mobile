@@ -48,6 +48,7 @@ import {
   orderHostAddrsLanFirst,
   parseDiscoveredLanHosts,
   queryIsOnRearDisplay,
+  queryNativeFlipToRearEnabled,
   querySystemDarkMode,
   removeHostProfile,
   resolveEffectiveTheme,
@@ -591,7 +592,16 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
     textDelivery: null,
 
     init: () => {
-      const feel = loadLocalFeelPreferences()
+      const loadedFeel = loadLocalFeelPreferences()
+      const hasRear = hasNativeRearDisplay()
+      const nativeFlip = hasRear ? queryNativeFlipToRearEnabled() : null
+      const feel =
+        nativeFlip !== null && nativeFlip !== loadedFeel.flipToRearEnabled
+          ? { ...loadedFeel, flipToRearEnabled: nativeFlip }
+          : loadedFeel
+      if (feel !== loadedFeel) {
+        saveLocalFeelPreferences(feel)
+      }
       const hosts = loadSavedHosts()
       const cachedDeck = loadCachedDeckSnapshot()
       const resolvedTheme = resolveEffectiveTheme(feel.themeMode)
@@ -606,7 +616,7 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
         pointerTab: feel.preferredPointerTab,
         airMouseFeel: feel.airMouseFeel,
         effectiveTheme: resolvedTheme,
-        hasRearDisplay: hasNativeRearDisplay(),
+        hasRearDisplay: hasRear,
         hasRootAccess: hasNativeRootAccess(),
         isRearDisplay: queryIsOnRearDisplay(),
         ...(cachedDeck && get().phase === 'disconnected' ? { deck: cachedDeck } : {}),
@@ -771,6 +781,19 @@ export const useMobileStore = create<MobileStoreState>((set, get) => {
 
         window.__axonkeyNativeOnRearFlipTriggered = (eventId) => {
           queueRearFlipTrigger(Number(eventId))
+        }
+
+        window.__axonkeyNativeOnFlipToRearEnabledChanged = (enabled) => {
+          const nextEnabled = Boolean(enabled)
+          const cur = get().localFeel
+          if (cur.flipToRearEnabled === nextEnabled) return
+          const merged = { ...cur, flipToRearEnabled: nextEnabled }
+          saveLocalFeelPreferences(merged)
+          set({ localFeel: merged })
+          syncRearFlipCapability(get())
+          if (!nextEnabled) {
+            pendingRearFlipEvent = null
+          }
         }
 
         const handlePause = () => {

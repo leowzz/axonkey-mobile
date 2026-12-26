@@ -77,6 +77,9 @@ object RearFlipRuntime {
     @Volatile
     var onRearFlipTriggered: ((eventId: Long) -> Unit)? = null
 
+    @Volatile
+    var onFlipToRearEnabledChanged: ((enabled: Boolean) -> Unit)? = null
+
     private val flipEventSeq = AtomicLong(0L)
     private val pendingFlipLock = Any()
     private var pendingRearFlipEventId: Long = 0L
@@ -96,6 +99,13 @@ object RearFlipRuntime {
             .edit()
             .putBoolean(PREF_FLIP_ENABLED, enabled)
             .apply()
+    }
+
+    fun setFlipEnabledFromSystem(context: Context, enabled: Boolean) {
+        flipMonitoringEnabled = enabled
+        writePersistedFlipEnabled(context, enabled)
+        onFlipToRearEnabledChanged?.invoke(enabled)
+        RearFlipTileService.requestTileSync(context)
     }
 
     fun updateRootAccess(granted: Boolean) {
@@ -160,9 +170,6 @@ class RearFlipService : Service(), SensorEventListener {
     private var gravitySensor: Sensor? = null
     private var usesRawAccel = false
     private var sensorRegistered = false
-
-    @Volatile
-    private var flipPaused = false
 
     private var filteredX = 0f
     private var filteredY = 0f
@@ -247,7 +254,6 @@ class RearFlipService : Service(), SensorEventListener {
         keyguardManager = getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
         sensorManager = getSystemService(Context.SENSOR_SERVICE) as? SensorManager
         lanDiscoveryClient = LanDiscoveryClient(this) {}
-        flipPaused = isFlipPaused(this)
         val gSensor = sensorManager?.getDefaultSensor(Sensor.TYPE_GRAVITY)
         if (gSensor != null) {
             gravitySensor = gSensor
@@ -289,28 +295,16 @@ class RearFlipService : Service(), SensorEventListener {
                 val automatic = intent.getBooleanExtra(EXTRA_AUTOMATIC, false)
                 triggerMoveToMain(automatic = automatic, forceMoveToMain = !automatic)
             }
-            ACTION_TOGGLE_PAUSE -> {
-                if (!RearFlipRuntime.flipMonitoringEnabled || !hasRearDisplay()) {
-                    stopSelf()
-                    return START_NOT_STICKY
-                }
-                applyPausedState(!flipPaused)
-            }
-            ACTION_SET_PAUSED -> {
-                if (!RearFlipRuntime.flipMonitoringEnabled || !hasRearDisplay()) {
-                    stopSelf()
-                    return START_NOT_STICKY
-                }
-                val paused = intent.getBooleanExtra(EXTRA_PAUSED, false)
-                applyPausedState(paused)
+            ACTION_DISABLE_FLIP -> {
+                RearFlipRuntime.setFlipEnabledFromSystem(this, false)
+                stopSelf()
+                return START_NOT_STICKY
             }
             else -> {
                 if (!RearFlipRuntime.flipMonitoringEnabled || !hasRearDisplay()) {
                     stopSelf()
                     return START_NOT_STICKY
                 }
-                flipPaused = isFlipPaused(this)
-                refreshNotification()
                 syncSensorPowerState()
             }
         }
@@ -366,21 +360,7 @@ class RearFlipService : Service(), SensorEventListener {
         if (RearFlipRuntime.isMainActivityOnRear && RearFlipRuntime.isMainActivityResumed) {
             return isRearDisplayOn()
         }
-        if (flipPaused) return false
         return !isMainScreenLockedOrOff()
-    }
-
-    private fun applyPausedState(paused: Boolean) {
-        flipPaused = paused
-        setFlipPaused(this, paused)
-        refreshNotification()
-        syncSensorPowerState()
-        RearFlipTileService.requestTileSync(this)
-    }
-
-    private fun refreshNotification() {
-        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
-        runCatching { nm.notify(NOTIFICATION_ID, buildNotification()) }
     }
 
     private fun dismissRearIfLockedAndIdle() {
@@ -527,7 +507,6 @@ class RearFlipService : Service(), SensorEventListener {
 
         if (posture == FlipPosture.FACE_DOWN) {
             if (holdMs < FLIP_TO_REAR_HOLD_MS) return
-            if (flipPaused) return
             if (RearFlipRuntime.qrScannerOpen) return
             if (isMainScreenLockedOrOff()) return
             // Only trigger on a genuine transition into face-down or if rear isn't active yet
@@ -577,7 +556,7 @@ class RearFlipService : Service(), SensorEventListener {
 
     private fun triggerMoveToRear(automatic: Boolean) {
         if (moveInFlight) return
-        if (automatic && (flipPaused || isMainScreenLockedOrOff())) {
+        if (automatic && isMainScreenLockedOrOff()) {
             stopIfMonitoringDisabled()
             return
         }
@@ -1130,13 +1109,13 @@ class RearFlipService : Service(), SensorEventListener {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
-        val togglePauseIntent = Intent(this, RearFlipService::class.java).apply {
-            action = ACTION_TOGGLE_PAUSE
+        val disableIntent = Intent(this, RearFlipService::class.java).apply {
+            action = ACTION_DISABLE_FLIP
         }
-        val togglePausePi = PendingIntent.getService(
+        val disablePi = PendingIntent.getService(
             this,
             2,
-            togglePauseIntent,
+            disableIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
@@ -1151,24 +1130,16 @@ class RearFlipService : Service(), SensorEventListener {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
-        val title = if (flipPaused) "Axonkey 背屏翻转已暂停" else "Axonkey 背屏翻转待命"
-        val text = if (flipPaused) {
-            "自动翻转已暂停，点下方恢复或手动切背屏"
-        } else {
-            "任意界面倒扣手机即可在背屏说话"
-        }
-        val toggleLabel = if (flipPaused) "恢复翻转" else "暂停翻转"
-
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_launcher_monochrome)
-            .setContentTitle(title)
-            .setContentText(text)
+            .setContentTitle("Axonkey 背屏翻转待命")
+            .setContentText("任意界面倒扣手机即可在背屏说话")
             .setOngoing(true)
             .setSilent(true)
             .setPriority(NotificationCompat.PRIORITY_MIN)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .setContentIntent(openPi)
-            .addAction(0, toggleLabel, togglePausePi)
+            .addAction(0, "关闭翻转", disablePi)
             .addAction(0, "切到背屏", rearPi)
             .build()
     }
@@ -1177,7 +1148,6 @@ class RearFlipService : Service(), SensorEventListener {
         private const val PREFS_NAME = "axonkey_rear_flip_prefs"
         private const val PREF_TX_FINGERPRINT = "tx_fingerprint"
         private const val PREF_TX_SET_FOCUSED_ROOT_TASK = "tx_set_focused_root_task"
-        private const val PREF_FLIP_PAUSED = "flip_paused"
         private const val CHANNEL_ID = "axonkey_rear_flip_guard"
         private const val NOTIFICATION_ID = 49671
         private const val INVALID_DISPLAY_ID = -1
@@ -1208,37 +1178,8 @@ class RearFlipService : Service(), SensorEventListener {
         const val ACTION_STOP = "com.axonkey.mobile.action.STOP_REAR_FLIP"
         const val ACTION_MOVE_TO_REAR = "com.axonkey.mobile.action.MOVE_TO_REAR"
         const val ACTION_MOVE_TO_MAIN = "com.axonkey.mobile.action.MOVE_TO_MAIN"
-        const val ACTION_TOGGLE_PAUSE = "com.axonkey.mobile.action.TOGGLE_REAR_FLIP_PAUSE"
-        const val ACTION_SET_PAUSED = "com.axonkey.mobile.action.SET_REAR_FLIP_PAUSED"
+        const val ACTION_DISABLE_FLIP = "com.axonkey.mobile.action.DISABLE_REAR_FLIP"
         const val EXTRA_AUTOMATIC = "automatic"
-        const val EXTRA_PAUSED = "paused"
-
-        fun isFlipPaused(context: Context): Boolean =
-            context.applicationContext
-                .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                .getBoolean(PREF_FLIP_PAUSED, false)
-
-        fun setFlipPaused(context: Context, paused: Boolean) {
-            context.applicationContext
-                .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                .edit()
-                .putBoolean(PREF_FLIP_PAUSED, paused)
-                .apply()
-        }
-
-        fun requestSetPaused(context: Context, paused: Boolean) {
-            val intent = Intent(context, RearFlipService::class.java).apply {
-                action = ACTION_SET_PAUSED
-                putExtra(EXTRA_PAUSED, paused)
-            }
-            runCatching {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    context.startForegroundService(intent)
-                } else {
-                    context.startService(intent)
-                }
-            }
-        }
 
         fun startMonitoring(context: Context) {
             val intent = Intent(context, RearFlipService::class.java).apply {

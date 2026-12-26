@@ -151,6 +151,7 @@ export interface AxonkeyAndroidBridge {
   isOnRearDisplay?(): boolean
   moveToRearDisplay?(): boolean
   moveToMainDisplay?(): boolean
+  isFlipToRearEnabled?(): boolean
   setFlipToRearEnabled?(enabled: boolean): void
 }
 
@@ -187,6 +188,7 @@ declare global {
     __axonkeyNativeOnDisplayModeChanged?: (isRear: boolean, displayId: number) => void
     __axonkeyNativeOnRootAccessChanged?: (hasRoot: boolean) => void
     __axonkeyNativeOnRearFlipTriggered?: (eventId: number) => void
+    __axonkeyNativeOnFlipToRearEnabledChanged?: (enabled: boolean) => void
     __axonkeyNativeOnVolumeKey?: (
       key: 'up' | 'down',
       phase: 'down' | 'up' | 'repeat',
@@ -1169,6 +1171,20 @@ export function requestMoveToMainDisplay(): boolean {
     }
   }
   return false
+}
+
+export function queryNativeFlipToRearEnabled(): boolean | null {
+  if (
+    typeof window !== 'undefined' &&
+    typeof window.AxonkeyNative?.isFlipToRearEnabled === 'function'
+  ) {
+    try {
+      return Boolean(window.AxonkeyNative.isFlipToRearEnabled())
+    } catch {
+      return null
+    }
+  }
+  return null
 }
 
 export function setNativeFlipToRearEnabled(enabled: boolean): void {

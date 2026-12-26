@@ -40,6 +40,7 @@ interface RearDisplayHostAdapter {
     fun consumePendingRearFlipEventId(): Long = 0L
     fun moveToRearDisplay(): Boolean = false
     fun moveToMainDisplay(): Boolean = false
+    fun isFlipToRearEnabled(): Boolean = false
     fun setFlipToRearEnabled(enabled: Boolean) = Unit
 
     fun resolveKeepScreenOn(preferredMainKeepScreenOn: Boolean): Boolean = preferredMainKeepScreenOn

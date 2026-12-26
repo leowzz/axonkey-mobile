@@ -23,6 +23,7 @@ class RearDisplayController(
     private val onMoveFeedback: (ok: Boolean, toRear: Boolean, errorMessage: String?) -> Unit,
     private val onRootAccessChanged: (hasRoot: Boolean) -> Unit = {},
     private val onRearFlipTriggered: (eventId: Long) -> Unit = {},
+    private val onFlipToRearEnabledChanged: (enabled: Boolean) -> Unit = {},
 ) {
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -71,12 +72,24 @@ class RearDisplayController(
         mainHandler.post { onRearFlipTriggered(eventId) }
     }
 
+    private val flipEnabledChangedCb: (Boolean) -> Unit = { enabled ->
+        flipEnabled = enabled
+        mainHandler.post {
+            syncBackgroundService()
+            if (enabled && hasRearDisplay() && !RearFlipRuntime.hasRootAccess) {
+                probeRootAccessAsync(force = false, notifyDeniedOnFailure = false)
+            }
+            onFlipToRearEnabledChanged(enabled)
+        }
+    }
+
     init {
         RearFlipRuntime.mainActivityTaskId = activity.taskId
         RearFlipRuntime.flipMonitoringEnabled = flipEnabled
         RearFlipRuntime.onDisplayTransitionDone = displayTransitionDoneCb
         RearFlipRuntime.onRootAccessChanged = rootAccessChangedCb
         RearFlipRuntime.onRearFlipTriggered = rearFlipTriggeredCb
+        RearFlipRuntime.onFlipToRearEnabledChanged = flipEnabledChangedCb
     }
 
     fun findRearDisplayId(): Int =
@@ -101,6 +114,13 @@ class RearDisplayController(
     fun isOnRearDisplay(): Boolean = currentDisplayId() != Display.DEFAULT_DISPLAY
 
     fun isDisplayTransferring(): Boolean = RearFlipRuntime.isTransferring()
+
+    fun isFlipToRearEnabled(): Boolean {
+        val persisted = RearFlipRuntime.readPersistedFlipEnabled(activity.applicationContext)
+        flipEnabled = persisted
+        RearFlipRuntime.flipMonitoringEnabled = persisted
+        return persisted
+    }
 
     fun setFlipToRearEnabled(enabled: Boolean) {
         val newlyEnabled = enabled && !flipEnabled
@@ -138,6 +158,12 @@ class RearDisplayController(
 
     fun onResume() {
         RearFlipRuntime.isMainActivityResumed = true
+        val persisted = RearFlipRuntime.readPersistedFlipEnabled(activity.applicationContext)
+        if (persisted != flipEnabled || persisted != RearFlipRuntime.flipMonitoringEnabled) {
+            flipEnabled = persisted
+            RearFlipRuntime.flipMonitoringEnabled = persisted
+            onFlipToRearEnabledChanged(persisted)
+        }
         syncCurrentDisplay()
         syncBackgroundService()
         if (flipEnabled && hasRearDisplay() && !RearFlipRuntime.hasRootAccess) {
@@ -161,6 +187,9 @@ class RearDisplayController(
         }
         if (RearFlipRuntime.onRearFlipTriggered === rearFlipTriggeredCb) {
             RearFlipRuntime.onRearFlipTriggered = null
+        }
+        if (RearFlipRuntime.onFlipToRearEnabledChanged === flipEnabledChangedCb) {
+            RearFlipRuntime.onFlipToRearEnabledChanged = null
         }
         rootProbeExecutor.shutdownNow()
     }

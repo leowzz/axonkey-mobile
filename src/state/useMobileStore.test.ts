@@ -513,4 +513,35 @@ describe('useMobileStore (LAN Auto-Discovery, Live Telemetry & Contextual Edit S
     window.__axonkeyNativeOnError?.('未检测到 Root 权限，无法启用后台翻转切屏')
     expect(useMobileStore.getState().errorToast).toBe('未检测到 Root 权限，无法启用后台翻转切屏')
   })
+
+  it('syncs flipToRearEnabled bidirectionally with native Quick Settings tile changes', () => {
+    const setFlipToRearEnabled = vi.fn()
+    const sentMessages: Array<Record<string, unknown>> = []
+    window.AxonkeyNative = {
+      ...window.AxonkeyNative!,
+      hasRearDisplay: vi.fn(() => true),
+      hasRootAccess: vi.fn(() => true),
+      isFlipToRearEnabled: vi.fn(() => false),
+      setFlipToRearEnabled,
+      sendWssText: vi.fn((raw: string) => {
+        sentMessages.push(JSON.parse(raw))
+        return true
+      }),
+    }
+
+    // Cold start adopts native tile OFF state instead of overwriting it with stale localStorage default
+    useMobileStore.getState().init()
+    expect(useMobileStore.getState().localFeel.flipToRearEnabled).toBe(false)
+    expect(setFlipToRearEnabled).toHaveBeenCalledWith(false)
+    setFlipToRearEnabled.mockClear()
+
+    // Live toggle from Quick Settings tile updates store without echoing back into native setter
+    window.__axonkeyNativeOnFlipToRearEnabledChanged?.(true)
+    expect(useMobileStore.getState().localFeel.flipToRearEnabled).toBe(true)
+    expect(setFlipToRearEnabled).not.toHaveBeenCalled()
+
+    window.__axonkeyNativeOnFlipToRearEnabledChanged?.(false)
+    expect(useMobileStore.getState().localFeel.flipToRearEnabled).toBe(false)
+    expect(setFlipToRearEnabled).not.toHaveBeenCalled()
+  })
 })

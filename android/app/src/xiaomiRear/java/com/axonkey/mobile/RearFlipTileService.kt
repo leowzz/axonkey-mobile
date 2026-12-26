@@ -8,7 +8,7 @@ import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
 
 /**
- * Quick Settings tile for pausing/resuming automatic flip-to-rear without opening the app.
+ * Quick Settings tile directly synced with the in-app automatic flip-to-rear setting.
  */
 class RearFlipTileService : TileService() {
 
@@ -19,13 +19,17 @@ class RearFlipTileService : TileService() {
 
     override fun onClick() {
         super.onClick()
-        if (!hasRearDisplay() || !RearFlipRuntime.readPersistedFlipEnabled(this)) {
+        if (!hasRearDisplay()) {
             syncTileVisual()
             return
         }
-        val nextPaused = !RearFlipService.isFlipPaused(this)
-        RearFlipService.setFlipPaused(this, nextPaused)
-        RearFlipService.requestSetPaused(this, nextPaused)
+        val nextEnabled = !RearFlipRuntime.readPersistedFlipEnabled(this)
+        RearFlipRuntime.setFlipEnabledFromSystem(this, nextEnabled)
+        if (nextEnabled) {
+            RearFlipService.startMonitoring(this)
+        } else if (!RearFlipRuntime.isTransferring() && !RearFlipRuntime.isMoveInFlight) {
+            RearFlipService.stopMonitoring(this)
+        }
         syncTileVisual()
     }
 
@@ -42,19 +46,10 @@ class RearFlipTileService : TileService() {
             return
         }
 
-        if (!RearFlipRuntime.readPersistedFlipEnabled(this)) {
-            tile.state = Tile.STATE_UNAVAILABLE
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                tile.subtitle = "应用内已关闭"
-            }
-            tile.updateTile()
-            return
-        }
-
-        val paused = RearFlipService.isFlipPaused(this)
-        tile.state = if (paused) Tile.STATE_INACTIVE else Tile.STATE_ACTIVE
+        val enabled = RearFlipRuntime.readPersistedFlipEnabled(this)
+        tile.state = if (enabled) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            tile.subtitle = if (paused) "已暂停" else "待命中"
+            tile.subtitle = if (enabled) "待命中" else "已关闭"
         }
         tile.updateTile()
     }

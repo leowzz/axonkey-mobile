@@ -1136,6 +1136,10 @@ class MainActivity : ComponentActivity() {
             ::rearDisplayHost.isInitialized && rearDisplayHost.moveToMainDisplay()
 
         @JavascriptInterface
+        fun isFlipToRearEnabled(): Boolean =
+            ::rearDisplayHost.isInitialized && rearDisplayHost.isFlipToRearEnabled()
+
+        @JavascriptInterface
         fun setFlipToRearEnabled(enabled: Boolean) {
             if (::rearDisplayHost.isInitialized) {
                 rearDisplayHost.setFlipToRearEnabled(enabled)
